@@ -12,6 +12,7 @@ A Vue 3 + [shadcn-vue](https://www.shadcn-vue.com/) app that generates binaural 
 - Real-time playback with smooth parameter changes (no clicks)
 - Export a 5-minute stereo `.wav` (44.1 kHz, 16-bit PCM) rendered offline with `OfflineAudioContext`, with a 3-second fade in and out
 - Light and dark mode
+- Installable PWA ([vite-plugin-pwa](https://vite-pwa-org.netlify.app/)) that works fully offline, with an in-app Install button (Chrome, Edge, Android) and an Add to Home Screen hint on iOS
 
 Use stereo headphones: binaural beats depend on each ear hearing a different tone.
 
@@ -25,6 +26,14 @@ Two `OscillatorNode`s feed separate inputs of a `ChannelMergerNode`, so one tone
 npm install
 npm run dev      # start the dev server
 npm run build    # type-check and build to dist/
+```
+
+## Icons
+
+PWA icons in `public/` are generated from `public/favicon.svg`. After changing the SVG, run:
+
+```sh
+npx pwa-assets-generator --override
 ```
 
 ## Deployment

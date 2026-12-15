@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
-import { Download, Headphones, Moon, Play, Square, Sun } from '@lucide/vue'
+import { Download, Headphones, MonitorDown, Moon, Play, Share, Square, Sun } from '@lucide/vue'
 import FrequencyControl from '@/components/FrequencyControl.vue'
+import { useInstallPrompt } from '@/composables/useInstallPrompt'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
@@ -125,6 +126,9 @@ function triggerDownload() {
   a.click()
 }
 
+// --- PWA install -----------------------------------------------------------
+const { canPrompt, showIosHint, install } = useInstallPrompt()
+
 // --- Theme -----------------------------------------------------------------
 const dark = ref(true)
 watch(dark, d => document.documentElement.classList.toggle('dark', d), { immediate: true })
@@ -152,6 +156,25 @@ watch(dark, d => document.documentElement.classList.toggle('dark', d), { immedia
       <div class="flex items-center gap-2 rounded-lg border bg-muted/40 px-3 py-2 text-sm text-muted-foreground">
         <Headphones class="size-4 shrink-0" />
         Use stereo headphones — binaural beats don't work through speakers.
+      </div>
+
+      <div
+        v-if="canPrompt || showIosHint"
+        class="flex flex-col gap-3 rounded-lg border p-3 sm:flex-row sm:items-center sm:justify-between"
+      >
+        <div class="text-sm">
+          <p class="font-medium">Install the app</p>
+          <p v-if="canPrompt" class="text-muted-foreground">
+            Works offline and opens in its own window.
+          </p>
+          <p v-else class="flex flex-wrap items-center gap-1 text-muted-foreground">
+            Tap <Share class="inline size-4" /> Share, then “Add to Home Screen”.
+          </p>
+        </div>
+        <Button v-if="canPrompt" size="sm" @click="install">
+          <MonitorDown class="size-4" />
+          Install
+        </Button>
       </div>
 
       <Card>
