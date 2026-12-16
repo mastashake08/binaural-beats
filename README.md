@@ -14,7 +14,18 @@ A Vue 3 + [shadcn-vue](https://www.shadcn-vue.com/) app that generates binaural 
 - **Visualizer:** 9 2D styles (radial, kaleidoscope, tunnel, particles, interference, stereo field, waveforms, spectrum, spectrogram) and 9 lazily-loaded Three.js scenes (spatial field, binaural helix, particle sphere, galaxy, crystal lattice, wormhole, aurora, interference pool, spectrum terrain), with random color palettes, color drift and full screen. In the spatial field you can drag to turn your head and hear the sound field rotate
 - **WAV export** from 1 to 60 minutes (44.1 kHz, 16-bit stereo) with a fade in and out
 - **Batch export:** queue tracks (or all presets) and download one ZIP
-- **WebXR (VR and AR):** Enter VR / Enter AR buttons appear when a headset is available (Quest Browser, Vision Pro Safari, PC VR in Chrome). Scenes are placed at room scale, and real head tracking drives the audio listener, so the spatial noise stays fixed in the room as you turn and move. Controller trigger or hand pinch toggles play/pause; grip shuffles colors. AR mode shows the scene in your room via passthrough
+- **WebXR (VR and AR):** Enter VR / Enter AR buttons appear when a headset is available (Quest Browser, Vision Pro Safari, PC VR in Chrome). Scenes are placed at room scale, and real head tracking drives the audio listener, so the spatial noise stays fixed in the room as you turn and move. Hand pinch toggles play/pause. With Quest Touch (or any xr-standard) controllers:
+  - **Left stick:** walk where you're looking (click to recenter). Walking moves the audio listener too, so you can step up to the spatial noise sources.
+  - **Right stick:** left/right snap-turns 30°, up/down sets the volume.
+  - **Right trigger:** play/pause · **Right grip:** new colors
+  - **A / B:** next / previous 3D scene
+  - **X / Y:** previous / next preset (changes the beat frequency)
+  - **Left grip:** spatial noise on/off · **Left trigger:** color drift on/off
+  - **Right stick click:** hide/show the controls card on your left controller
+
+  Each change shows a short label in front of you and gives a small haptic tick.
+
+  AR mode shows the scene in your room via passthrough
 - **Media controls:** play/pause and next/previous preset from the lock screen, notification shade, headset buttons and media keys ([Media Session API](https://developer.mozilla.org/docs/Web/API/Media_Session_API))
 - Installable PWA that works fully offline
 - Light and dark mode
