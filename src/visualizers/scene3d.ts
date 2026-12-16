@@ -5,8 +5,10 @@ import type { AudioFrame } from './frame'
 import type { Mode3D } from './modes3d'
 import { auroraScene, galaxyScene, helixScene, latticeScene, poolScene, wormholeScene } from './scenes-extra'
 import { XR_HEAD_HEIGHT, color, glowTexture, type SubScene } from './three-util'
+import { XRControls, type XRControlHandler } from './xr-controls'
 
 export { MODES_3D, type Mode3D } from './modes3d'
+export type { XRControl } from './xr-controls'
 
 /**
  * The listener's head in the middle, an ear glowing on each side, and the
@@ -288,16 +290,22 @@ export interface Scene3DCallbacks {
   /** Desktop drag: listener yaw in radians. */
   onYaw: (yaw: number) => void
   onSessionChange: (mode: XRMode | null) => void
-  /** Controller trigger / hand pinch. */
+  /** Hand-tracking pinch. */
   onSelect: () => void
-  /** Controller grip. */
+  /** Hand-tracking grab. */
   onSqueeze: () => void
+  /** Controller buttons and thumbsticks; returns a line to show in the headset. */
+  onControl: XRControlHandler
 }
 
 export class Scene3D {
   private renderer: THREE.WebGLRenderer
   private scene = new THREE.Scene()
   private world = new THREE.Group()
+  /** Carries the camera and controllers; thumbstick walking and turning move it. */
+  private rig = new THREE.Group()
+  private xrControls: XRControls
+  private lastFrame = 0
   private camera = new THREE.PerspectiveCamera(55, 16 / 9, 0.05, 100)
   private controls: OrbitControls
   private glow = glowTexture()
@@ -316,6 +324,9 @@ export class Scene3D {
     this.renderer.xr.enabled = true
     this.renderer.xr.setReferenceSpaceType('local-floor')
     this.scene.add(this.world)
+    this.rig.add(this.camera)
+    this.scene.add(this.rig)
+    this.xrControls = new XRControls(this.renderer, this.camera, this.scene, this.rig, c => this.cb.onControl(c))
     this.controls = new OrbitControls(this.camera, canvas)
     this.controls.enableDamping = true
     this.controls.enablePan = false
@@ -380,9 +391,16 @@ export class Scene3D {
     await this.renderer.xr.setSession(session)
     this.session = session
     this.sessionMode = mode
-    session.addEventListener('select', () => this.cb.onSelect())
-    session.addEventListener('squeeze', () => this.cb.onSqueeze())
+    // Controllers are read every frame in XRControls; these events only
+    // handle hand tracking, which has no buttons.
+    session.addEventListener('select', (e) => {
+      if (e.inputSource.hand) this.cb.onSelect()
+    })
+    session.addEventListener('squeeze', (e) => {
+      if (e.inputSource.hand) this.cb.onSqueeze()
+    })
     session.addEventListener('end', () => {
+      this.xrControls.reset()
       this.session = null
       this.sessionMode = null
       this.camera.position.copy(desktopCamera)
@@ -393,6 +411,7 @@ export class Scene3D {
     })
     this.applyLayout()
     this.cb.onSessionChange(mode)
+    this.xrControls.show('Right stick click: show/hide controls')
   }
 
   async exitXR() {
@@ -432,7 +451,9 @@ export class Scene3D {
 
   /** Real head tracking: the audio listener follows the headset. */
   private trackHead() {
-    const cam = this.renderer.xr.getCamera()
+    // The user camera holds the headset pose (set by three.js each frame)
+    // under the rig, so its world pose includes walking and turning.
+    const cam = this.camera
     cam.getWorldPosition(this.headPos)
     cam.getWorldQuaternion(this.headQuat)
     const p = this.headPos.sub(new THREE.Vector3(0, XR_HEAD_HEIGHT, 0))
@@ -451,8 +472,13 @@ export class Scene3D {
   private frame() {
     if (!this.provider) return
     const f = this.provider()
+    const dt = Math.min(0.1, this.lastFrame ? f.now - this.lastFrame : 0)
+    this.lastFrame = f.now
     this.current?.update(f)
-    if (this.renderer.xr.isPresenting) this.trackHead()
+    if (this.renderer.xr.isPresenting && this.session) {
+      this.xrControls.update(this.session, dt, f.now)
+      this.trackHead()
+    }
     else this.controls.update()
     this.renderer.render(this.scene, this.camera)
   }
@@ -462,6 +488,7 @@ export class Scene3D {
     this.renderer.setAnimationLoop(null)
     this.cb.onYaw(0)
     this.current?.dispose()
+    this.xrControls.dispose()
     this.glow.dispose()
     this.controls.dispose()
     this.renderer.dispose()

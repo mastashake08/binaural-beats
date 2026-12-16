@@ -6,15 +6,16 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
-import type { BinauralPlayer, ToneSettings } from '@/lib/binaural'
+import { bandFor, type BinauralPlayer, type ToneSettings } from '@/lib/binaural'
+import { matchPreset } from '@/lib/presets'
 import { MODES_2D, draw2d, invalidatePalette2d, type Mode2D } from '@/visualizers/draw2d'
 import type { AudioFrame } from '@/visualizers/frame'
 import { PaletteState } from '@/visualizers/palette'
 import { MODES_3D, type Mode3D } from '@/visualizers/modes3d'
-import type { Scene3D, XRMode } from '@/visualizers/scene3d'
+import type { Scene3D, XRControl, XRMode } from '@/visualizers/scene3d'
 
 const props = defineProps<{ player: BinauralPlayer, playing: boolean, settings: ToneSettings }>()
-const emit = defineEmits<{ toggleSpatial: [], play: [], togglePlay: [] }>()
+const emit = defineEmits<{ toggleSpatial: [], play: [], togglePlay: [], volume: [value: number], stepPreset: [direction: 1 | -1] }>()
 
 
 const dimension = ref<'2d' | '3d'>('2d')
@@ -51,6 +52,44 @@ const xrSupport = ref({ vr: false, ar: false })
 const xrSession = ref<XRMode | null>(null)
 const xrError = ref('')
 
+/** Applies a headset controller action and returns what to show in the headset. */
+function handleControl(c: XRControl): string | undefined {
+  const s = props.settings
+  switch (c.type) {
+    case 'togglePlay': {
+      const was = props.playing
+      emit('togglePlay')
+      return was ? 'Paused' : 'Playing'
+    }
+    case 'shuffle':
+      shuffle()
+      return 'New colors'
+    case 'mode': {
+      const i = MODES_3D.findIndex(m => m.value === mode3d.value)
+      const next = MODES_3D[(i + c.step + MODES_3D.length) % MODES_3D.length]!
+      mode3d.value = next.value
+      return next.label
+    }
+    case 'preset': {
+      emit('stepPreset', c.step)
+      const beat = Math.abs(s.right - s.left)
+      const name = matchPreset(s)?.name ?? bandFor(beat).name
+      return `${name} · ${Number(beat.toFixed(2))} Hz beat`
+    }
+    case 'volume': {
+      const v = Math.min(1, Math.max(0, s.volume + c.delta))
+      emit('volume', v)
+      return `Volume ${Math.round(v * 100)}%`
+    }
+    case 'spatial':
+      emit('toggleSpatial')
+      return `Spatial noise ${s.spatial ? 'on' : 'off'}`
+    case 'drift':
+      drift.value = !drift.value
+      return `Color drift ${drift.value ? 'on' : 'off'}`
+  }
+}
+
 let sceneLoad: Promise<Scene3D | null> | null = null
 
 /** Loads Three.js on first use; concurrent callers share the same load. */
@@ -73,6 +112,7 @@ async function loadScene(): Promise<Scene3D | null> {
       },
       onSelect: () => emit('togglePlay'),
       onSqueeze: shuffle,
+      onControl: handleControl,
     })
     scene.value.setMode(mode3d.value)
     if (dimension.value === '3d') scene.value.start(tick)
@@ -311,7 +351,9 @@ onBeforeUnmount(() => {
             Enter AR
           </Button>
           <span class="text-xs text-muted-foreground">
-            Head tracking steers the spatial noise. Trigger or pinch: play/pause · Grip: new colors.
+            Head tracking steers the spatial noise. Left stick walks, right stick turns and sets volume,
+            A/B change scene, X/Y change preset, right trigger plays/pauses. A help card rides on your
+            left controller. Hand tracking: pinch to play/pause.
           </span>
         </template>
         <template v-else>
