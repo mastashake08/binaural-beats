@@ -41,6 +41,7 @@ const settings = reactive<ToneSettings>({
   volume: 0.5,
   waveform: 'sine',
   noise: { white: 0, pink: 0, brown: 0 },
+  spatial: false,
 })
 
 function setNoise(type: NoiseType, v: number[] | undefined) {
@@ -299,7 +300,12 @@ watch(dark, d => document.documentElement.classList.toggle('dark', d), { immedia
         </CardFooter>
       </Card>
 
-      <Visualizer :player="player" :playing="playing" />
+      <Visualizer
+        :player="player"
+        :playing="playing"
+        :settings="settings"
+        @toggle-spatial="settings.spatial = !settings.spatial"
+      />
 
       <Card>
         <CardHeader>
@@ -328,6 +334,20 @@ watch(dark, d => document.documentElement.classList.toggle('dark', d), { immedia
               :aria-label="NOISE_INFO[type].label"
               @update:model-value="(v) => setNoise(type, v)"
             />
+          </div>
+
+          <Separator />
+
+          <div class="flex items-start justify-between gap-4">
+            <div class="space-y-1">
+              <Label for="spatial">Spatial noise (3D audio)</Label>
+              <p class="text-xs text-muted-foreground">
+                Each noise layer becomes a sound source circling your head. The binaural tones stay
+                locked to each ear, since moving them would cancel the beat. Included in exports;
+                switch the visualizer to 3D → Spatial field to see the layers and drag to turn your head.
+              </p>
+            </div>
+            <Switch id="spatial" v-model="settings.spatial" />
           </div>
         </CardContent>
       </Card>

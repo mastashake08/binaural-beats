@@ -1,0 +1,375 @@
+import * as THREE from 'three'
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
+import { NOISE_TYPES, ORBITS, orbitPosition, type NoiseType } from '@/lib/binaural'
+import type { AudioFrame } from './frame'
+import type { PaletteState } from './palette'
+
+export type Mode3D = 'spatial' | 'sphere' | 'terrain'
+
+export const MODES_3D: { value: Mode3D, label: string }[] = [
+  { value: 'spatial', label: 'Spatial field' },
+  { value: 'sphere', label: 'Particle sphere' },
+  { value: 'terrain', label: 'Spectrum terrain' },
+]
+
+interface SubScene {
+  group: THREE.Group
+  camera: [number, number, number]
+  update: (f: AudioFrame) => void
+  dispose: () => void
+}
+
+const color = (p: PaletteState, t: number, out = new THREE.Color()) => {
+  const [h, s, l] = p.hsl(t)
+  return out.setHSL(h / 360, s / 100, l / 100)
+}
+
+/** Soft round sprite for glows. */
+function glowTexture(): THREE.Texture {
+  const c = document.createElement('canvas')
+  c.width = c.height = 64
+  const g = c.getContext('2d')!
+  const grad = g.createRadialGradient(32, 32, 0, 32, 32, 32)
+  grad.addColorStop(0, 'rgba(255,255,255,1)')
+  grad.addColorStop(0.3, 'rgba(255,255,255,0.5)')
+  grad.addColorStop(1, 'rgba(255,255,255,0)')
+  g.fillStyle = grad
+  g.fillRect(0, 0, 64, 64)
+  const tex = new THREE.CanvasTexture(c)
+  tex.colorSpace = THREE.SRGBColorSpace
+  return tex
+}
+
+/**
+ * The listener's head in the middle, an ear glowing on each side, and the
+ * noise layers as orbs on the same orbits the audio engine uses — so what
+ * you see is where you hear them. Dragging the view turns your head.
+ */
+function spatialScene(glow: THREE.Texture): SubScene {
+  const group = new THREE.Group()
+  const disposables: { dispose: () => void }[] = []
+  const track = <T extends { dispose: () => void }>(x: T) => (disposables.push(x), x)
+
+  const headMat = track(new THREE.MeshBasicMaterial({ wireframe: true, transparent: true, opacity: 0.6 }))
+  const head = new THREE.Mesh(track(new THREE.IcosahedronGeometry(0.5, 2)), headMat)
+  group.add(head)
+
+  // Nose so you can tell which way the head faces (-Z).
+  const nose = new THREE.Mesh(track(new THREE.ConeGeometry(0.08, 0.25, 12)), headMat)
+  nose.rotation.x = -Math.PI / 2
+  nose.position.z = -0.55
+  group.add(nose)
+
+  const ears = [-1, 1].map((side) => {
+    const mat = track(new THREE.SpriteMaterial({ map: glow, blending: THREE.AdditiveBlending, depthWrite: false }))
+    const sprite = new THREE.Sprite(mat)
+    sprite.position.set(side * 0.62, 0, 0)
+    group.add(sprite)
+    return sprite
+  })
+
+  const ringGeo = track(new THREE.TorusGeometry(1, 0.012, 8, 96))
+  const rings: { mesh: THREE.Mesh, born: number }[] = []
+  let lastRing = -1
+
+  const orbs = {} as Record<NoiseType, { core: THREE.Mesh, halo: THREE.Sprite, trail: THREE.Line, path: THREE.LineLoop }>
+  for (const type of NOISE_TYPES) {
+    const o = ORBITS[type]
+    const core = new THREE.Mesh(
+      track(new THREE.SphereGeometry(0.12, 16, 12)),
+      track(new THREE.MeshBasicMaterial({ transparent: true })),
+    )
+    const halo = new THREE.Sprite(track(new THREE.SpriteMaterial({ map: glow, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true })))
+    halo.scale.setScalar(0.9)
+
+    const pathPts = Array.from({ length: 129 }, (_, i) => {
+      const a = (i / 128) * Math.PI * 2
+      return new THREE.Vector3(o.radius * Math.sin(a), o.height, -o.radius * Math.cos(a))
+    })
+    const path = new THREE.LineLoop(
+      track(new THREE.BufferGeometry().setFromPoints(pathPts)),
+      track(new THREE.LineBasicMaterial({ transparent: true, opacity: 0.15 })),
+    )
+    const trailGeo = track(new THREE.BufferGeometry())
+    trailGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(40 * 3), 3))
+    const trail = new THREE.Line(trailGeo, track(new THREE.LineBasicMaterial({ transparent: true, opacity: 0.6 })))
+    group.add(core, halo, path, trail)
+    orbs[type] = { core, halo, trail, path }
+  }
+
+  // Starfield.
+  const starPos = new Float32Array(1500 * 3)
+  for (let i = 0; i < starPos.length; i += 3) {
+    const v = new THREE.Vector3().randomDirection().multiplyScalar(12 + Math.random() * 18)
+    starPos.set([v.x, v.y, v.z], i)
+  }
+  const starGeo = track(new THREE.BufferGeometry())
+  starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3))
+  const stars = new THREE.Points(starGeo, track(new THREE.PointsMaterial({ size: 0.06, transparent: true, opacity: 0.7 })))
+  group.add(stars)
+
+  const grid = new THREE.PolarGridHelper(4, 12, 6, 64)
+  grid.position.y = -1.3
+  ;(grid.material as THREE.Material).transparent = true
+  ;(grid.material as THREE.Material).opacity = 0.18
+  group.add(grid)
+  disposables.push(grid.geometry, grid.material as THREE.Material)
+
+  const tmp = new THREE.Color()
+  return {
+    group,
+    camera: [0, 2.2, 6],
+    update(f) {
+      const p = f.palette
+      color(p, 0.5, headMat.color)
+      head.scale.setScalar(1 + f.pulse * 0.25)
+      head.rotation.y = f.now * 0.1
+
+      ears.forEach((ear, i) => {
+        const level = i ? f.levelR : f.levelL
+        color(p, i ? 1 : 0, (ear.material as THREE.SpriteMaterial).color)
+        ear.scale.setScalar(0.3 + level * 1.4)
+      })
+
+      // A ring leaves the head on every beat.
+      const rate = Math.min(Math.max(f.beat, 0.5), 3)
+      const n = Math.floor(f.now * rate)
+      if (f.playing && n !== lastRing) {
+        lastRing = n
+        const mesh = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ transparent: true, blending: THREE.AdditiveBlending }))
+        mesh.rotation.x = Math.PI / 2
+        group.add(mesh)
+        rings.push({ mesh, born: f.now })
+      }
+      for (let i = rings.length - 1; i >= 0; i--) {
+        const r = rings[i]!
+        const age = (f.now - r.born) / 2.5
+        const mat = r.mesh.material as THREE.MeshBasicMaterial
+        if (age >= 1) {
+          group.remove(r.mesh)
+          mat.dispose()
+          rings.splice(i, 1)
+          continue
+        }
+        r.mesh.scale.setScalar(0.6 + age * 4)
+        color(p, age, mat.color)
+        mat.opacity = (1 - age) * 0.7
+      }
+
+      NOISE_TYPES.forEach((type, i) => {
+        const orb = orbs[type]
+        const level = f.noise[type]
+        const visible = level > 0 ? (f.spatial ? 1 : 0.3) : 0.08
+        const t = 0.2 + i * 0.3
+        const [x, y, z] = orbitPosition(type, f.elapsed)
+        orb.core.position.set(x, y, z)
+        orb.halo.position.set(x, y, z)
+        const coreMat = orb.core.material as THREE.MeshBasicMaterial
+        color(p, t, coreMat.color)
+        coreMat.opacity = visible
+        const haloMat = orb.halo.material as THREE.SpriteMaterial
+        haloMat.color.copy(coreMat.color)
+        haloMat.opacity = visible
+        orb.halo.scale.setScalar(0.5 + level * 1.2 + f.pulse * 0.3)
+        color(p, t, (orb.path.material as THREE.LineBasicMaterial).color)
+
+        // Trail of recent positions.
+        const arr = orb.trail.geometry.getAttribute('position') as THREE.BufferAttribute
+        for (let k = 0; k < 40; k++) {
+          const [tx, ty, tz] = orbitPosition(type, f.elapsed - k * 0.08 * Math.abs(ORBITS[type].period) / 30)
+          arr.setXYZ(k, tx, ty, tz)
+        }
+        arr.needsUpdate = true
+        const trailMat = orb.trail.material as THREE.LineBasicMaterial
+        trailMat.color.copy(coreMat.color)
+        trailMat.opacity = visible * 0.6
+      })
+
+      stars.rotation.y = f.now * 0.01
+      color(p, 0.7, tmp)
+      ;(stars.material as THREE.PointsMaterial).color.copy(tmp).lerp(new THREE.Color(1, 1, 1), 0.6)
+    },
+    dispose() {
+      for (const r of rings) (r.mesh.material as THREE.Material).dispose()
+      disposables.forEach(d => d.dispose())
+    },
+  }
+}
+
+/** A sphere of points; each latitude reacts to a frequency band. */
+function sphereScene(): SubScene {
+  const group = new THREE.Group()
+  const base = new THREE.SphereGeometry(1.6, 160, 80)
+  const basePos = base.getAttribute('position') as THREE.BufferAttribute
+  const count = basePos.count
+  const pos = new Float32Array(count * 3)
+  const col = new Float32Array(count * 3)
+  const lat = new Float32Array(count)
+  // 0 top → 1 bottom (clamped: float error can put |y| a hair over the radius → NaN).
+  for (let i = 0; i < count; i++) lat[i] = Math.acos(Math.max(-1, Math.min(1, basePos.getY(i) / 1.6))) / Math.PI
+  const geo = new THREE.BufferGeometry()
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3))
+  geo.setAttribute('color', new THREE.BufferAttribute(col, 3))
+  const mat = new THREE.PointsMaterial({ size: 0.028, vertexColors: true, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true })
+  const points = new THREE.Points(geo, mat)
+  group.add(points)
+
+  const bands = 64
+  const levels = new Float32Array(bands)
+  const c = new THREE.Color()
+  return {
+    group,
+    camera: [0, 0.5, 5],
+    update(f) {
+      for (let b = 0; b < bands; b++) {
+        // Left ear drives the northern hemisphere, right ear the southern.
+        const north = b < bands / 2
+        const k = north ? bands / 2 - 1 - b : b - bands / 2
+        levels[b] = f.gain ? f.band(k, bands / 2, north ? f.freqL : f.freqR) : 0
+      }
+      for (let i = 0; i < count; i++) {
+        const b = Math.min(bands - 1, Math.floor(lat[i]! * bands))
+        const lon = Math.atan2(basePos.getZ(i), basePos.getX(i))
+        const ripple = Math.sin(lon * 6 + f.now * 2 + lat[i]! * 10) * 0.04
+        const d = 1 + levels[b]! ** 1.5 * 0.45 + ripple + f.pulse * 0.08
+        pos[i * 3] = basePos.getX(i) * d
+        pos[i * 3 + 1] = basePos.getY(i) * d
+        pos[i * 3 + 2] = basePos.getZ(i) * d
+        color(f.palette, (lat[i]! + levels[b]! * 0.3) % 1, c).multiplyScalar(0.35 + levels[b]! * 0.9)
+        col[i * 3] = c.r
+        col[i * 3 + 1] = c.g
+        col[i * 3 + 2] = c.b
+      }
+      geo.attributes.position!.needsUpdate = true
+      geo.attributes.color!.needsUpdate = true
+      points.rotation.y = f.now * 0.15
+      points.rotation.z = Math.sin(f.now * 0.1) * 0.2
+    },
+    dispose() {
+      base.dispose()
+      geo.dispose()
+      mat.dispose()
+    },
+  }
+}
+
+/** Spectrum history as a glowing wireframe landscape rolling toward you. */
+function terrainScene(): SubScene {
+  const group = new THREE.Group()
+  const cols = 64
+  const rows = 64
+  const geo = new THREE.PlaneGeometry(10, 10, cols - 1, rows - 1)
+  geo.rotateX(-Math.PI / 2)
+  const pos = geo.getAttribute('position') as THREE.BufferAttribute
+  const col = new Float32Array(pos.count * 3)
+  geo.setAttribute('color', new THREE.BufferAttribute(col, 3))
+  const mat = new THREE.MeshBasicMaterial({ wireframe: true, vertexColors: true, transparent: true, opacity: 0.9 })
+  const mesh = new THREE.Mesh(geo, mat)
+  mesh.position.y = -1
+  group.add(mesh)
+  const history = Array.from({ length: rows }, () => new Float32Array(cols))
+  const c = new THREE.Color()
+  let lastPush = 0
+  return {
+    group,
+    camera: [0, 3.2, 6.5],
+    update(f) {
+      if (f.now - lastPush > 1 / 30) {
+        lastPush = f.now
+        const row = history.pop()!
+        for (let i = 0; i < cols; i++) {
+          // Mirror so bass sits in the middle of the valley.
+          const k = Math.abs(i - cols / 2) * 2
+          row[i] = f.gain ? Math.max(f.band(k, cols, f.freqL), f.band(k, cols, f.freqR)) : 0
+        }
+        history.unshift(row)
+      }
+      for (let r = 0; r < rows; r++) {
+        for (let i = 0; i < cols; i++) {
+          const idx = r * cols + i
+          const v = history[rows - 1 - r]![i]!
+          pos.setY(idx, v ** 1.4 * 3)
+          color(f.palette, v * 0.8 + (r / rows) * 0.2, c).multiplyScalar(0.25 + v)
+          col[idx * 3] = c.r
+          col[idx * 3 + 1] = c.g
+          col[idx * 3 + 2] = c.b
+        }
+      }
+      pos.needsUpdate = true
+      geo.attributes.color!.needsUpdate = true
+    },
+    dispose() {
+      geo.dispose()
+      mat.dispose()
+    },
+  }
+}
+
+export class Scene3D {
+  private renderer: THREE.WebGLRenderer
+  private scene = new THREE.Scene()
+  private camera = new THREE.PerspectiveCamera(55, 16 / 9, 0.1, 100)
+  private controls: OrbitControls
+  private glow = glowTexture()
+  private current: SubScene | null = null
+  mode: Mode3D | null = null
+  private onYaw: (yaw: number) => void
+
+  constructor(canvas: HTMLCanvasElement, onYaw: (yaw: number) => void) {
+    this.onYaw = onYaw
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true })
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
+    this.renderer.setClearColor(0x08080a)
+    this.controls = new OrbitControls(this.camera, canvas)
+    this.controls.enableDamping = true
+    this.controls.enablePan = false
+    this.controls.minDistance = 2
+    this.controls.maxDistance = 14
+    this.controls.addEventListener('change', () => this.emitYaw())
+  }
+
+  setMode(mode: Mode3D) {
+    if (mode === this.mode) return
+    if (this.current) {
+      this.scene.remove(this.current.group)
+      this.current.dispose()
+    }
+    this.mode = mode
+    this.current = mode === 'spatial' ? spatialScene(this.glow) : mode === 'sphere' ? sphereScene() : terrainScene()
+    this.scene.add(this.current.group)
+    this.camera.position.set(...this.current.camera)
+    this.controls.target.set(0, 0, 0)
+    this.controls.autoRotate = mode !== 'spatial'
+    this.controls.autoRotateSpeed = 0.6
+    this.controls.update()
+    this.emitYaw()
+  }
+
+  /** Only the spatial scene steers the listener; elsewhere face forward. */
+  private emitYaw() {
+    if (this.mode !== 'spatial') return this.onYaw(0)
+    const forward = new THREE.Vector3().subVectors(this.controls.target, this.camera.position)
+    this.onYaw(Math.atan2(forward.x, -forward.z))
+  }
+
+  resize(width: number, height: number) {
+    if (!width || !height) return
+    this.renderer.setSize(width, height, false)
+    this.camera.aspect = width / height
+    this.camera.updateProjectionMatrix()
+  }
+
+  render(f: AudioFrame) {
+    this.current?.update(f)
+    this.controls.update()
+    this.renderer.render(this.scene, this.camera)
+  }
+
+  dispose() {
+    this.onYaw(0)
+    this.current?.dispose()
+    this.glow.dispose()
+    this.controls.dispose()
+    this.renderer.dispose()
+  }
+}

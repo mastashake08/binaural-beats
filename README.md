@@ -10,7 +10,8 @@ A Vue 3 + [shadcn-vue](https://www.shadcn-vue.com/) app that generates binaural 
 - Presets for Delta, Theta, Alpha, Beta and Gamma bands, with the resulting beat frequency and band shown live
 - Sine, triangle, square and sawtooth waveforms, plus volume control
 - **Noise layers:** white, pink and brown noise, each with its own level, in decorrelated stereo
-- **Visualizer:** radial, stereo-field (goniometer), waveform and spectrum styles with random color palettes, color drift and full screen
+- **Spatial noise (3D audio):** noise layers become HRTF sound sources orbiting your head; the binaural tones stay locked to each ear (spatialising them would cancel the beat). Orbits run on the audio thread, so they continue with the screen locked and are rendered into exports
+- **Visualizer:** 9 2D styles (radial, kaleidoscope, tunnel, particles, interference, stereo field, waveforms, spectrum, spectrogram) and 3 lazily-loaded Three.js scenes (spatial field, particle sphere, spectrum terrain), with random color palettes, color drift and full screen. In the spatial field you can drag to turn your head and hear the sound field rotate
 - **WAV export** from 1 to 60 minutes (44.1 kHz, 16-bit stereo) with a fade in and out
 - **Batch export:** queue tracks (or all presets) and download one ZIP
 - **Media controls:** play/pause and next/previous preset from the lock screen, notification shade, headset buttons and media keys ([Media Session API](https://developer.mozilla.org/docs/Web/API/Media_Session_API))

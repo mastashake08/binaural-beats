@@ -11,6 +11,7 @@ export interface ToneSettings {
   volume: number // master, 0..1
   waveform: Waveform
   noise: Record<NoiseType, number> // per-layer level, 0..1
+  spatial: boolean // noise layers orbit the listener in 3D (HRTF)
 }
 
 export const MIN_FREQ = 20
@@ -23,7 +24,7 @@ export function clampFreq(value: number): number {
 }
 
 export function cloneSettings(s: ToneSettings): ToneSettings {
-  return { left: s.left, right: s.right, volume: s.volume, waveform: s.waveform, noise: { ...s.noise } }
+  return { left: s.left, right: s.right, volume: s.volume, waveform: s.waveform, noise: { ...s.noise }, spatial: s.spatial }
 }
 
 /** Size of a 16-bit stereo WAV at {@link SAMPLE_RATE}. */
@@ -57,7 +58,8 @@ export function wavFileName(s: ToneSettings, durationSec: number): string {
   const band = bandFor(Math.abs(s.right - s.left)).name.toLowerCase()
   const noise = NOISE_TYPES.filter(t => s.noise[t] > 0).map(t => `${t}-noise`)
   const mins = fmt(durationSec / 60)
-  return ['binaural', `L${fmt(s.left)}Hz`, `R${fmt(s.right)}Hz`, band, s.waveform, ...noise, `${mins}min`]
+  const spatial = s.spatial && noise.length ? ['spatial'] : []
+  return ['binaural', `L${fmt(s.left)}Hz`, `R${fmt(s.right)}Hz`, band, s.waveform, ...noise, ...spatial, `${mins}min`]
     .join('_') + '.wav'
 }
 
@@ -162,15 +164,77 @@ function waveformGain(waveform: Waveform): number {
   return waveform === 'square' || waveform === 'sawtooth' ? 0.35 : 1
 }
 
+// ---------------------------------------------------------------------------
+// Spatial noise
+// ---------------------------------------------------------------------------
+
+/**
+ * Each noise layer orbits the listener's head. Units are metres-ish; the
+ * listener sits at the origin facing -Z. A negative period orbits clockwise.
+ * The tones are never spatialised: binaural beats need each ear to hear only
+ * its own tone.
+ */
+export const ORBITS: Record<NoiseType, { radius: number, period: number, height: number, phase: number }> = {
+  white: { radius: 2.2, period: 23, height: 0.6, phase: 0 },
+  pink: { radius: 3, period: -37, height: 0, phase: (2 * Math.PI) / 3 },
+  brown: { radius: 1.7, period: 53, height: -0.5, phase: (4 * Math.PI) / 3 },
+}
+
+/** Where a noise layer is `t` seconds after playback started. */
+export function orbitPosition(type: NoiseType, t: number): [number, number, number] {
+  const o = ORBITS[type]
+  const a = (Math.sign(o.period) * 2 * Math.PI * t) / Math.abs(o.period) + o.phase
+  return [o.radius * Math.sin(a), o.height, -o.radius * Math.cos(a)]
+}
+
+// HRTF folds a stereo bed into one point source; make up the lost level.
+const SPATIAL_GAIN = 1.3
+
+/**
+ * Drives an AudioParam with r·sin(ωt + phase) from an oscillator, so the
+ * motion runs on the audio thread (keeps going with the screen locked, and
+ * renders identically offline). `t0` continues the phase for chunked renders.
+ */
+function lfo(ctx: BaseAudioContext, target: AudioParam, freq: number, phase: number, amp: number, t0: number) {
+  const osc = new OscillatorNode(ctx, { frequency: freq })
+  osc.setPeriodicWave(phasedWave(ctx, 'sine', phase + 2 * Math.PI * freq * t0))
+  target.value = 0
+  osc.connect(new GainNode(ctx, { gain: amp })).connect(target)
+  return osc
+}
+
+function spatialPanner(ctx: BaseAudioContext, type: NoiseType, t0: number) {
+  const o = ORBITS[type]
+  const s = Math.sign(o.period)
+  const freq = 1 / Math.abs(o.period)
+  const panner = new PannerNode(ctx, {
+    panningModel: 'HRTF',
+    distanceModel: 'inverse',
+    refDistance: 4, // no distance attenuation inside the orbits
+    channelCount: 1,
+    channelCountMode: 'explicit',
+    positionY: o.height,
+  })
+  // x = r·sin(s·ωt + φ), z = -r·cos(s·ωt + φ), rewritten as positive-frequency sines.
+  const lfos = [
+    lfo(ctx, panner.positionX, freq, s > 0 ? o.phase : Math.PI - o.phase, o.radius, t0),
+    lfo(ctx, panner.positionZ, freq, s * o.phase - Math.PI / 2, o.radius, t0),
+  ]
+  return { panner, lfos }
+}
+
 /**
  * Builds the graph shared by live playback and offline rendering:
  *
  *   left osc  ─┐
- *              ├─ merger (L/R) ─ toneGain ─┐
- *   right osc ─┘                           ├─ master ─ destination
- *   noise layers ─ per-layer gain ─────────┘
+ *              ├─ merger (L/R) ─ toneGain ──────────────────┐
+ *   right osc ─┘                                            ├─ master ─ destination
+ *   noise ─ layer gain ─┬─ dry ─────────────────────────────┤
+ *                       └─ HRTF panner (orbiting) ─ wet ────┘
+ *
+ * `spatialPaths` adds the panner branch; `s.spatial` picks dry or wet.
  */
-function buildGraph(ctx: BaseAudioContext, s: ToneSettings, noiseTypes: NoiseType[]) {
+function buildGraph(ctx: BaseAudioContext, s: ToneSettings, noiseTypes: NoiseType[], spatialPaths = s.spatial, t0 = 0) {
   const master = new GainNode(ctx, { gain: 0 })
   master.connect(ctx.destination)
 
@@ -182,22 +246,36 @@ function buildGraph(ctx: BaseAudioContext, s: ToneSettings, noiseTypes: NoiseTyp
   right.connect(merger, 0, 1)
   merger.connect(toneGain).connect(master)
 
-  const noise: Partial<Record<NoiseType, { source: AudioBufferSourceNode, gain: GainNode }>> = {}
+  const noise: Partial<Record<NoiseType, { source: AudioBufferSourceNode, gain: GainNode, dry: GainNode, wet?: GainNode }>> = {}
+  const lfos: OscillatorNode[] = []
   for (const type of noiseTypes) {
     const source = new AudioBufferSourceNode(ctx, { buffer: noiseBuffer(type, ctx.sampleRate), loop: true })
     const gain = new GainNode(ctx, { gain: s.noise[type] })
-    source.connect(gain).connect(master)
-    noise[type] = { source, gain }
+    const dry = new GainNode(ctx, { gain: s.spatial ? 0 : 1 })
+    source.connect(gain).connect(dry).connect(master)
+    noise[type] = { source, gain, dry }
+    if (spatialPaths) {
+      const { panner, lfos: l } = spatialPanner(ctx, type, t0)
+      const wet = new GainNode(ctx, { gain: s.spatial ? SPATIAL_GAIN : 0 })
+      gain.connect(panner).connect(wet).connect(master)
+      noise[type]!.wet = wet
+      lfos.push(...l)
+    }
   }
 
-  const sources = [left, right, ...Object.values(noise).map(n => n.source)]
+  const noiseSources = Object.values(noise).map(n => n.source)
+  const sources = [left, right, ...noiseSources, ...lfos]
   return {
     left,
     right,
     toneGain,
     master,
     noise,
-    start: (t: number) => sources.forEach(n => n.start(t)),
+    /** `noiseOffset` resumes the noise loops mid-way (for chunked renders). */
+    start: (t: number, noiseOffset = 0) => {
+      for (const n of [left, right, ...lfos]) n.start(t)
+      for (const n of noiseSources) n.start(t, noiseOffset % n.buffer!.duration)
+    },
     stop: (t: number) => sources.forEach(n => n.stop(t)),
   }
 }
@@ -214,6 +292,7 @@ export class BinauralPlayer {
   private splitter: ChannelSplitterNode | null = null
   private stereoAnalysers: StereoAnalysers | null = null
   private settings: ToneSettings
+  private startedAt = 0
 
   constructor(settings: ToneSettings) {
     this.settings = cloneSettings(settings)
@@ -226,6 +305,27 @@ export class BinauralPlayer {
 
   get sampleRate(): number {
     return this.ctx?.sampleRate ?? SAMPLE_RATE
+  }
+
+  /** Seconds since playback started, on the audio clock (drives the orbits). */
+  get elapsed(): number {
+    return this.graph && this.ctx ? this.ctx.currentTime - this.startedAt : 0
+  }
+
+  /** Turn the listener's head (radians, 0 = facing -Z) so spatial noise moves around them. */
+  setListenerYaw(yaw: number): void {
+    const l = this.ctx?.listener
+    if (!l) return
+    const fx = Math.sin(yaw)
+    const fz = -Math.cos(yaw)
+    if (l.forwardX) {
+      const now = this.ctx!.currentTime
+      l.forwardX.setTargetAtTime(fx, now, 0.03)
+      l.forwardZ.setTargetAtTime(fz, now, 0.03)
+    }
+    else {
+      l.setOrientation(fx, 0, fz, 0, 1, 0)
+    }
   }
 
   async start(): Promise<void> {
@@ -243,10 +343,12 @@ export class BinauralPlayer {
     }
 
     // Create every noise layer up front (silent if 0) so sliders work while playing.
-    const graph = buildGraph(this.ctx, this.settings, NOISE_TYPES)
+    // Spatial branches too, so the toggle can crossfade while playing.
+    const graph = buildGraph(this.ctx, this.settings, NOISE_TYPES, true)
     graph.master.connect(this.splitter)
     const now = this.ctx.currentTime
     graph.start(now)
+    this.startedAt = now
     graph.master.gain.setTargetAtTime(this.settings.volume, now, 0.05) // fade in, no click
     this.graph = graph
   }
@@ -276,7 +378,13 @@ export class BinauralPlayer {
     }
     toneGain.gain.setTargetAtTime(waveformGain(s.waveform), now, 0.02)
     master.gain.setTargetAtTime(s.volume, now, 0.02)
-    for (const type of NOISE_TYPES) noise[type]?.gain.gain.setTargetAtTime(s.noise[type], now, 0.05)
+    for (const type of NOISE_TYPES) {
+      const n = noise[type]
+      if (!n) continue
+      n.gain.gain.setTargetAtTime(s.noise[type], now, 0.05)
+      n.dry.gain.setTargetAtTime(s.spatial ? 0 : 1, now, 0.15)
+      n.wet?.gain.setTargetAtTime(s.spatial ? SPATIAL_GAIN : 0, now, 0.15)
+    }
   }
 
   async dispose(): Promise<void> {
@@ -374,8 +482,10 @@ async function* wavChunks(settings: ToneSettings, opts: RenderOptions): AsyncGen
 
   // Worst-case peak of the mix before the master gain. If tones plus noise
   // could clip, turn the whole file down just enough (never up).
+  // HRTF filtering can raise peaks a little, so allow extra headroom when spatial.
+  const noiseHeadroom = s.spatial ? SPATIAL_GAIN * 1.5 : 1
   const bound = waveformGain(s.waveform)
-    + noiseTypes.reduce((sum, t) => sum + s.noise[t] * noiseLayer(t, sr).peak, 0)
+    + noiseTypes.reduce((sum, t) => sum + s.noise[t] * noiseLayer(t, sr).peak, 0) * noiseHeadroom
   const level = Math.min(s.volume, 0.98 / bound)
   const envelope = (t: number) =>
     level * Math.min(1, t / fade, (duration - t) / fade)
@@ -387,16 +497,11 @@ async function* wavChunks(settings: ToneSettings, opts: RenderOptions): AsyncGen
     const t0 = start / sr
     const t1 = (start + frames) / sr
     const ctx = new OfflineAudioContext({ numberOfChannels: 2, length: frames, sampleRate: sr })
-    const graph = buildGraph(ctx, s, noiseTypes)
+    const graph = buildGraph(ctx, s, noiseTypes, s.spatial, t0)
 
     graph.left.setPeriodicWave(phasedWave(ctx, s.waveform, 2 * Math.PI * ((s.left * t0) % 1)))
     graph.right.setPeriodicWave(phasedWave(ctx, s.waveform, 2 * Math.PI * ((s.right * t0) % 1)))
-    graph.left.start(0)
-    graph.right.start(0)
-    for (const type of noiseTypes) {
-      const { source } = graph.noise[type]!
-      source.start(0, t0 % source.buffer!.duration)
-    }
+    graph.start(0, t0)
 
     // Fade in/out envelope, expressed in this chunk's local time.
     const g = graph.master.gain

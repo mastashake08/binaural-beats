@@ -48,7 +48,11 @@ function summary(s: ToneSettings) {
   return {
     freqs: `L ${s.left} Hz · R ${s.right} Hz`,
     beat: `${Number(beat.toFixed(2))} Hz ${bandFor(beat).name}`,
-    extra: [s.waveform, ...noise.map(t => `${t} ${Math.round(s.noise[t] * 100)}%`)].join(' · '),
+    extra: [
+      s.waveform,
+      ...noise.map(t => `${t} ${Math.round(s.noise[t] * 100)}%`),
+      ...(s.spatial && noise.length ? ['spatial'] : []),
+    ].join(' · '),
   }
 }
 
