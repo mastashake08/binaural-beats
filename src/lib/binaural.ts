@@ -229,9 +229,10 @@ export class BinauralPlayer {
   }
 
   async start(): Promise<void> {
-    if (this.graph) return
     this.ctx ??= new AudioContext()
-    if (this.ctx.state === 'suspended') await this.ctx.resume()
+    // 'interrupted' is Safari's state after a phone call or another app took audio.
+    if (this.ctx.state !== 'running') await this.ctx.resume()
+    if (this.graph) return
 
     if (!this.splitter) {
       this.splitter = new ChannelSplitterNode(this.ctx, { numberOfOutputs: 2 })

@@ -13,6 +13,7 @@ A Vue 3 + [shadcn-vue](https://www.shadcn-vue.com/) app that generates binaural 
 - **Visualizer:** radial, stereo-field (goniometer), waveform and spectrum styles with random color palettes, color drift and full screen
 - **WAV export** from 1 to 60 minutes (44.1 kHz, 16-bit stereo) with a fade in and out
 - **Batch export:** queue tracks (or all presets) and download one ZIP
+- **Media controls:** play/pause and next/previous preset from the lock screen, notification shade, headset buttons and media keys ([Media Session API](https://developer.mozilla.org/docs/Web/API/Media_Session_API))
 - Installable PWA that works fully offline
 - Light and dark mode
 

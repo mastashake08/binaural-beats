@@ -7,6 +7,7 @@ import FrequencyControl from '@/components/FrequencyControl.vue'
 import SocialIcon from '@/components/SocialIcon.vue'
 import Visualizer from '@/components/Visualizer.vue'
 import { useInstallPrompt } from '@/composables/useInstallPrompt'
+import { useMediaSession } from '@/composables/useMediaSession'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
@@ -69,14 +70,43 @@ const playing = ref(false)
 
 watch(settings, s => player.update(s), { deep: true })
 
-async function togglePlay() {
+async function play() {
+  await player.start()
+  playing.value = true
+}
+
+function pause() {
+  player.stop()
+  playing.value = false
+}
+
+function stepPreset(direction: 1 | -1) {
+  const i = presets.findIndex(p => p.name === activePreset.value)
+  const next = i === -1 ? (direction === 1 ? 0 : presets.length - 1) : (i + direction + presets.length) % presets.length
+  applyPreset(presets[next]!)
+}
+
+// Lock screen / notification / media key controls.
+const mediaSession = useMediaSession({
+  playing,
+  info: computed(() => ({
+    title: `${activePreset.value ?? band.value.name} · ${beatLabel.value} binaural beat`,
+    artist: `L ${settings.left} Hz · R ${settings.right} Hz`,
+    album: 'Binaural Beat Generator',
+  })),
+  onPlay: play,
+  onPause: pause,
+  onNext: () => stepPreset(1),
+  onPrevious: () => stepPreset(-1),
+})
+
+function togglePlay() {
   if (playing.value) {
-    player.stop()
-    playing.value = false
+    pause()
   }
   else {
-    await player.start()
-    playing.value = true
+    mediaSession.activate() // must run inside the click for iOS
+    void play()
   }
 }
 
