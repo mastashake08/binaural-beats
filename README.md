@@ -14,6 +14,7 @@ A Vue 3 + [shadcn-vue](https://www.shadcn-vue.com/) app that generates binaural 
 - **Visualizer:** 9 2D styles (radial, kaleidoscope, tunnel, particles, interference, stereo field, waveforms, spectrum, spectrogram) and 3 lazily-loaded Three.js scenes (spatial field, particle sphere, spectrum terrain), with random color palettes, color drift and full screen. In the spatial field you can drag to turn your head and hear the sound field rotate
 - **WAV export** from 1 to 60 minutes (44.1 kHz, 16-bit stereo) with a fade in and out
 - **Batch export:** queue tracks (or all presets) and download one ZIP
+- **WebXR (VR and AR):** Enter VR / Enter AR buttons appear when a headset is available (Quest Browser, Vision Pro Safari, PC VR in Chrome). Scenes are placed at room scale, and real head tracking drives the audio listener, so the spatial noise stays fixed in the room as you turn and move. Controller trigger or hand pinch toggles play/pause; grip shuffles colors. AR mode shows the scene in your room via passthrough
 - **Media controls:** play/pause and next/previous preset from the lock screen, notification shade, headset buttons and media keys ([Media Session API](https://developer.mozilla.org/docs/Web/API/Media_Session_API))
 - Installable PWA that works fully offline
 - Light and dark mode

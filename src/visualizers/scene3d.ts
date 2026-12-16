@@ -15,9 +15,16 @@ export const MODES_3D: { value: Mode3D, label: string }[] = [
 interface SubScene {
   group: THREE.Group
   camera: [number, number, number]
+  /** Where the scene sits in an XR session, in metres from the floor at the user's start point. */
+  xr: { position: [number, number, number], scale: number }
+  /** Adjust for XR (e.g. hide the head — in VR you are the head). */
+  setXR?: (on: boolean, ar: boolean) => void
   update: (f: AudioFrame) => void
   dispose: () => void
 }
+
+/** In XR the orbit centre (and audio origin) sits at standing head height. */
+const XR_HEAD_HEIGHT = 1.6
 
 const color = (p: PaletteState, t: number, out = new THREE.Color()) => {
   const [h, s, l] = p.hsl(t)
@@ -119,6 +126,11 @@ function spatialScene(glow: THREE.Texture): SubScene {
   return {
     group,
     camera: [0, 2.2, 6],
+    xr: { position: [0, XR_HEAD_HEIGHT, 0], scale: 1 },
+    setXR(on, ar) {
+      for (const o of [head, nose, ...ears]) o.visible = !on
+      stars.visible = !ar
+    },
     update(f) {
       const p = f.palette
       color(p, 0.5, headMat.color)
@@ -220,6 +232,7 @@ function sphereScene(): SubScene {
   return {
     group,
     camera: [0, 0.5, 5],
+    xr: { position: [0, 1.4, -2.2], scale: 0.55 },
     update(f) {
       for (let b = 0; b < bands; b++) {
         // Left ear drives the northern hemisphere, right ear the southern.
@@ -273,6 +286,7 @@ function terrainScene(): SubScene {
   return {
     group,
     camera: [0, 3.2, 6.5],
+    xr: { position: [0, 0.5, -3.5], scale: 0.4 },
     update(f) {
       if (f.now - lastPush > 1 / 30) {
         lastPush = f.now
@@ -305,21 +319,42 @@ function terrainScene(): SubScene {
   }
 }
 
+export type XRMode = 'immersive-vr' | 'immersive-ar'
+
+export interface Scene3DCallbacks {
+  /** Head pose relative to the orbit centre, for the audio listener. */
+  onPose: (position: [number, number, number], forward: [number, number, number], up: [number, number, number]) => void
+  /** Desktop drag: listener yaw in radians. */
+  onYaw: (yaw: number) => void
+  onSessionChange: (mode: XRMode | null) => void
+  /** Controller trigger / hand pinch. */
+  onSelect: () => void
+  /** Controller grip. */
+  onSqueeze: () => void
+}
+
 export class Scene3D {
   private renderer: THREE.WebGLRenderer
   private scene = new THREE.Scene()
-  private camera = new THREE.PerspectiveCamera(55, 16 / 9, 0.1, 100)
+  private world = new THREE.Group()
+  private camera = new THREE.PerspectiveCamera(55, 16 / 9, 0.05, 100)
   private controls: OrbitControls
   private glow = glowTexture()
   private current: SubScene | null = null
+  private cb: Scene3DCallbacks
+  private provider: (() => AudioFrame) | null = null
+  private session: XRSession | null = null
+  private sessionMode: XRMode | null = null
   mode: Mode3D | null = null
-  private onYaw: (yaw: number) => void
 
-  constructor(canvas: HTMLCanvasElement, onYaw: (yaw: number) => void) {
-    this.onYaw = onYaw
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true })
+  constructor(canvas: HTMLCanvasElement, callbacks: Scene3DCallbacks) {
+    this.cb = callbacks
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true })
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
-    this.renderer.setClearColor(0x08080a)
+    this.renderer.setClearColor(0x08080a, 1)
+    this.renderer.xr.enabled = true
+    this.renderer.xr.setReferenceSpaceType('local-floor')
+    this.scene.add(this.world)
     this.controls = new OrbitControls(this.camera, canvas)
     this.controls.enableDamping = true
     this.controls.enablePan = false
@@ -328,45 +363,132 @@ export class Scene3D {
     this.controls.addEventListener('change', () => this.emitYaw())
   }
 
+  /**
+   * Runs the render loop. Uses the renderer's animation loop rather than
+   * window.requestAnimationFrame because browsers pause the latter during an
+   * immersive XR session.
+   */
+  start(provider: () => AudioFrame) {
+    this.provider = provider
+    this.renderer.setAnimationLoop(() => this.frame())
+  }
+
+  stop() {
+    if (this.session) return // keep rendering into the headset
+    this.renderer.setAnimationLoop(null)
+  }
+
   setMode(mode: Mode3D) {
     if (mode === this.mode) return
     if (this.current) {
-      this.scene.remove(this.current.group)
+      this.world.remove(this.current.group)
       this.current.dispose()
     }
     this.mode = mode
     this.current = mode === 'spatial' ? spatialScene(this.glow) : mode === 'sphere' ? sphereScene() : terrainScene()
-    this.scene.add(this.current.group)
+    this.world.add(this.current.group)
     this.camera.position.set(...this.current.camera)
     this.controls.target.set(0, 0, 0)
     this.controls.autoRotate = mode !== 'spatial'
     this.controls.autoRotateSpeed = 0.6
     this.controls.update()
+    this.applyLayout()
     this.emitYaw()
+  }
+
+  /** Must be called from a user gesture (button click). */
+  async enterXR(mode: XRMode) {
+    if (this.session) return
+    const session = await navigator.xr!.requestSession(mode, {
+      optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking'],
+    })
+    // Three.js drives this camera from the headset pose during the session;
+    // remember the desktop view so leaving XR puts it back.
+    const desktopCamera = this.camera.position.clone()
+    await this.renderer.xr.setSession(session)
+    this.session = session
+    this.sessionMode = mode
+    session.addEventListener('select', () => this.cb.onSelect())
+    session.addEventListener('squeeze', () => this.cb.onSqueeze())
+    session.addEventListener('end', () => {
+      this.session = null
+      this.sessionMode = null
+      this.camera.position.copy(desktopCamera)
+      this.controls.update()
+      this.applyLayout()
+      this.cb.onSessionChange(null)
+      this.emitYaw() // hand the listener back to the desktop view
+    })
+    this.applyLayout()
+    this.cb.onSessionChange(mode)
+  }
+
+  async exitXR() {
+    await this.session?.end()
+  }
+
+  /** Room-scale placement inside XR; the original layout on a screen. */
+  private applyLayout() {
+    const inXR = this.session !== null
+    const ar = this.sessionMode === 'immersive-ar'
+    this.controls.enabled = !inXR
+    // Transparent background in AR so passthrough shows.
+    this.renderer.setClearAlpha(ar ? 0 : 1)
+    if (inXR && this.current) {
+      this.world.position.set(...this.current.xr.position)
+      this.world.scale.setScalar(this.current.xr.scale)
+    }
+    else {
+      this.world.position.set(0, 0, 0)
+      this.world.scale.setScalar(1)
+    }
+    this.current?.setXR?.(inXR, ar)
   }
 
   /** Only the spatial scene steers the listener; elsewhere face forward. */
   private emitYaw() {
-    if (this.mode !== 'spatial') return this.onYaw(0)
+    if (this.session) return
+    if (this.mode !== 'spatial') return this.cb.onYaw(0)
     const forward = new THREE.Vector3().subVectors(this.controls.target, this.camera.position)
-    this.onYaw(Math.atan2(forward.x, -forward.z))
+    this.cb.onYaw(Math.atan2(forward.x, -forward.z))
+  }
+
+  private headPos = new THREE.Vector3()
+  private headQuat = new THREE.Quaternion()
+  private fwd = new THREE.Vector3()
+  private up = new THREE.Vector3()
+
+  /** Real head tracking: the audio listener follows the headset. */
+  private trackHead() {
+    const cam = this.renderer.xr.getCamera()
+    cam.getWorldPosition(this.headPos)
+    cam.getWorldQuaternion(this.headQuat)
+    const p = this.headPos.sub(new THREE.Vector3(0, XR_HEAD_HEIGHT, 0))
+    this.fwd.set(0, 0, -1).applyQuaternion(this.headQuat)
+    this.up.set(0, 1, 0).applyQuaternion(this.headQuat)
+    this.cb.onPose([p.x, p.y, p.z], [this.fwd.x, this.fwd.y, this.fwd.z], [this.up.x, this.up.y, this.up.z])
   }
 
   resize(width: number, height: number) {
-    if (!width || !height) return
+    if (!width || !height || this.renderer.xr.isPresenting) return
     this.renderer.setSize(width, height, false)
     this.camera.aspect = width / height
     this.camera.updateProjectionMatrix()
   }
 
-  render(f: AudioFrame) {
+  private frame() {
+    if (!this.provider) return
+    const f = this.provider()
     this.current?.update(f)
-    this.controls.update()
+    if (this.renderer.xr.isPresenting) this.trackHead()
+    else this.controls.update()
     this.renderer.render(this.scene, this.camera)
   }
 
   dispose() {
-    this.onYaw(0)
+    void this.session?.end()
+    this.renderer.setAnimationLoop(null)
+    this.cb.onYaw(0)
     this.current?.dispose()
     this.glow.dispose()
     this.controls.dispose()

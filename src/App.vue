@@ -305,6 +305,8 @@ watch(dark, d => document.documentElement.classList.toggle('dark', d), { immedia
         :playing="playing"
         :settings="settings"
         @toggle-spatial="settings.spatial = !settings.spatial"
+        @play="!playing && togglePlay()"
+        @toggle-play="togglePlay"
       />
 
       <Card>

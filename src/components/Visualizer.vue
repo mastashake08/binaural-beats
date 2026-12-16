@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { Box, Maximize, Minimize, Shuffle, Square } from '@lucide/vue'
+import { Box, Glasses, Maximize, Minimize, ScanEye, Shuffle, Square } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Label } from '@/components/ui/label'
@@ -10,10 +10,10 @@ import type { BinauralPlayer, ToneSettings } from '@/lib/binaural'
 import { MODES_2D, draw2d, invalidatePalette2d, type Mode2D } from '@/visualizers/draw2d'
 import type { AudioFrame } from '@/visualizers/frame'
 import { PaletteState } from '@/visualizers/palette'
-import type { Mode3D, Scene3D } from '@/visualizers/scene3d'
+import type { Mode3D, Scene3D, XRMode } from '@/visualizers/scene3d'
 
 const props = defineProps<{ player: BinauralPlayer, playing: boolean, settings: ToneSettings }>()
-const emit = defineEmits<{ toggleSpatial: [] }>()
+const emit = defineEmits<{ toggleSpatial: [], play: [], togglePlay: [] }>()
 
 // Kept in sync with MODES_3D in scene3d.ts, which is loaded lazily.
 const MODES_3D: { value: Mode3D, label: string }[] = [
@@ -51,27 +51,83 @@ const error3d = ref('')
 const fullscreen = ref(false)
 const canFullscreen = typeof document !== 'undefined' && document.fullscreenEnabled
 
-async function ensureScene() {
-  if (scene.value || loading3d.value || !canvas3d.value) return
+// --- WebXR -----------------------------------------------------------------
+const xrSupport = ref({ vr: false, ar: false })
+const xrSession = ref<XRMode | null>(null)
+const xrError = ref('')
+
+let sceneLoad: Promise<Scene3D | null> | null = null
+
+/** Loads Three.js on first use; concurrent callers share the same load. */
+function ensureScene(): Promise<Scene3D | null> {
+  sceneLoad ??= loadScene()
+  return sceneLoad
+}
+
+async function loadScene(): Promise<Scene3D | null> {
+  if (!canvas3d.value) return null
   loading3d.value = true
   try {
     const { Scene3D } = await import('@/visualizers/scene3d')
-    scene.value = new Scene3D(canvas3d.value, yaw => props.player.setListenerYaw(yaw))
+    scene.value = new Scene3D(canvas3d.value, {
+      onYaw: yaw => props.player.setListenerYaw(yaw),
+      onPose: (pos, fwd, up) => props.player.setListenerPose(pos, fwd, up),
+      onSessionChange: (mode) => {
+        xrSession.value = mode
+        if (!mode && dimension.value !== '3d') scene.value?.stop()
+      },
+      onSelect: () => emit('togglePlay'),
+      onSqueeze: shuffle,
+    })
     scene.value.setMode(mode3d.value)
+    if (dimension.value === '3d') scene.value.start(tick)
     resize()
+    return scene.value
   }
   catch (err) {
     error3d.value = err instanceof Error ? err.message : String(err)
     dimension.value = '2d'
+    sceneLoad = null
+    return null
   }
   finally {
     loading3d.value = false
   }
 }
 
-watch(dimension, (d) => {
-  if (d === '3d') void ensureScene()
-  else props.player.setListenerYaw(0)
+/** Checked without loading Three.js, so the 3D chunk stays lazy. */
+async function detectXR() {
+  const xr = navigator.xr
+  if (!xr) return
+  const check = (m: XRMode) => xr.isSessionSupported(m).catch(() => false)
+  const [vr, ar] = await Promise.all([check('immersive-vr'), check('immersive-ar')])
+  xrSupport.value = { vr, ar }
+}
+
+async function enterXR(mode: XRMode) {
+  xrError.value = ''
+  // In a headset the page's Play button is out of reach, so start the audio
+  // now (this click is the user gesture browsers require).
+  if (!props.playing) emit('play')
+  dimension.value = '3d'
+  try {
+    const s = await ensureScene()
+    await s?.enterXR(mode)
+  }
+  catch (err) {
+    xrError.value = err instanceof Error ? err.message : String(err)
+  }
+}
+
+watch(dimension, async (d) => {
+  if (d === '3d') {
+    const s = await ensureScene()
+    s?.start(tick)
+  }
+  else {
+    scene.value?.stop()
+    props.player.setListenerYaw(0)
+  }
 })
 watch(mode3d, m => scene.value?.setMode(m))
 
@@ -145,15 +201,16 @@ function readFrame(): AudioFrame {
 let raf = 0
 let resizeObserver: ResizeObserver | undefined
 
+/** One frame of audio data (and palette drift) — shared by the 2D and 3D loops. */
+function tick(): AudioFrame {
+  if (drift.value) palette.drift(0.15)
+  return readFrame()
+}
+
 function frame() {
   raf = requestAnimationFrame(frame)
-  if (drift.value) palette.drift(0.15)
-  const f = readFrame()
-
-  if (dimension.value === '3d') {
-    scene.value?.render(f)
-    return
-  }
+  if (dimension.value === '3d') return // Scene3D runs its own (XR-capable) loop
+  const f = tick()
   const el = canvas2d.value
   const g = el?.getContext('2d')
   if (el && g) draw2d(mode2d.value, g, el.width, el.height, window.devicePixelRatio || 1, f)
@@ -185,6 +242,7 @@ onMounted(() => {
   if (canvas3d.value) resizeObserver.observe(canvas3d.value)
   document.addEventListener('fullscreenchange', onFullscreenChange)
   raf = requestAnimationFrame(frame)
+  void detectXR()
 })
 
 onBeforeUnmount(() => {
@@ -243,6 +301,34 @@ onBeforeUnmount(() => {
           Shuffle colors
         </Button>
       </div>
+
+      <div
+        v-if="xrSupport.vr || xrSupport.ar"
+        class="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/40 p-2"
+      >
+        <template v-if="!xrSession">
+          <Button v-if="xrSupport.vr" size="sm" @click="enterXR('immersive-vr')">
+            <Glasses class="size-4" />
+            Enter VR
+          </Button>
+          <Button v-if="xrSupport.ar" size="sm" variant="outline" @click="enterXR('immersive-ar')">
+            <ScanEye class="size-4" />
+            Enter AR
+          </Button>
+          <span class="text-xs text-muted-foreground">
+            Head tracking steers the spatial noise. Trigger or pinch: play/pause · Grip: new colors.
+          </span>
+        </template>
+        <template v-else>
+          <span class="text-sm">In {{ xrSession === 'immersive-ar' ? 'AR' : 'VR' }}: use your headset's menu to leave.</span>
+          <Button size="sm" variant="outline" @click="scene?.exitXR()">
+            Exit
+          </Button>
+        </template>
+      </div>
+      <p v-if="xrError" class="text-sm text-destructive">
+        Couldn't start the XR session: {{ xrError }}
+      </p>
 
       <p v-if="error3d" class="text-sm text-destructive">
         3D isn't available on this device: {{ error3d }}

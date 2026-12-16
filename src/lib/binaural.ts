@@ -314,17 +314,33 @@ export class BinauralPlayer {
 
   /** Turn the listener's head (radians, 0 = facing -Z) so spatial noise moves around them. */
   setListenerYaw(yaw: number): void {
+    this.setListenerPose([0, 0, 0], [Math.sin(yaw), 0, -Math.cos(yaw)], [0, 1, 0], 0.03)
+  }
+
+  /**
+   * Full head pose (position in metres relative to the orbit centre, plus
+   * forward/up unit vectors) — used for WebXR head tracking.
+   */
+  setListenerPose(
+    position: [number, number, number],
+    forward: [number, number, number],
+    up: [number, number, number],
+    smoothing = 0.01,
+  ): void {
     const l = this.ctx?.listener
     if (!l) return
-    const fx = Math.sin(yaw)
-    const fz = -Math.cos(yaw)
-    if (l.forwardX) {
+    if (l.positionX) {
       const now = this.ctx!.currentTime
-      l.forwardX.setTargetAtTime(fx, now, 0.03)
-      l.forwardZ.setTargetAtTime(fz, now, 0.03)
+      const params: [AudioParam, number][] = [
+        [l.positionX, position[0]], [l.positionY, position[1]], [l.positionZ, position[2]],
+        [l.forwardX, forward[0]], [l.forwardY, forward[1]], [l.forwardZ, forward[2]],
+        [l.upX, up[0]], [l.upY, up[1]], [l.upZ, up[2]],
+      ]
+      for (const [param, value] of params) param.setTargetAtTime(value, now, smoothing)
     }
     else {
-      l.setOrientation(fx, 0, fz, 0, 1, 0)
+      l.setPosition(...position)
+      l.setOrientation(...forward, ...up)
     }
   }
 
