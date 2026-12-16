@@ -1,7 +1,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
-import { Download, Headphones, MonitorDown, Moon, Play, Share, Square, Sun } from '@lucide/vue'
+import { Download, Globe, Headphones, MonitorDown, Moon, Play, Share, Square, Sun } from '@lucide/vue'
+import BatchExport from '@/components/BatchExport.vue'
+import FollowDialog from '@/components/FollowDialog.vue'
 import FrequencyControl from '@/components/FrequencyControl.vue'
+import SocialIcon from '@/components/SocialIcon.vue'
+import Visualizer from '@/components/Visualizer.vue'
 import { useInstallPrompt } from '@/composables/useInstallPrompt'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -12,24 +16,35 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Separator } from '@/components/ui/separator'
 import { Slider } from '@/components/ui/slider'
 import { Switch } from '@/components/ui/switch'
-import { BinauralPlayer, bandFor, renderWav, type ToneSettings, type Waveform } from '@/lib/binaural'
+import {
+  BinauralPlayer,
+  NOISE_TYPES,
+  bandFor,
+  formatBytes,
+  renderWav,
+  wavBytes,
+  wavFileName,
+  type NoiseType,
+  type ToneSettings,
+  type Waveform,
+} from '@/lib/binaural'
+import { DURATIONS_MIN, NOISE_INFO, PRESETS as presets, matchPreset, type Preset } from '@/lib/presets'
+import { AUTHOR, SOCIALS } from '@/lib/social'
 
-const DURATION_SEC = 5 * 60
+const durationMin = ref(5)
+const durationSec = computed(() => durationMin.value * 60)
 
 const settings = reactive<ToneSettings>({
   left: 200,
   right: 210,
   volume: 0.5,
   waveform: 'sine',
+  noise: { white: 0, pink: 0, brown: 0 },
 })
 
-const presets = [
-  { name: 'Delta', beat: 2, carrier: 100, hint: 'Sleep' },
-  { name: 'Theta', beat: 6, carrier: 200, hint: 'Meditate' },
-  { name: 'Alpha', beat: 10, carrier: 200, hint: 'Relax' },
-  { name: 'Beta', beat: 18, carrier: 220, hint: 'Focus' },
-  { name: 'Gamma', beat: 40, carrier: 300, hint: 'Peak' },
-]
+function setNoise(type: NoiseType, v: number[] | undefined) {
+  if (v?.[0] !== undefined) settings.noise[type] = v[0] / 100
+}
 
 const waveforms: { value: Waveform, label: string }[] = [
   { value: 'sine', label: 'Sine (recommended)' },
@@ -41,11 +56,9 @@ const waveforms: { value: Waveform, label: string }[] = [
 const beat = computed(() => Math.abs(settings.right - settings.left))
 const beatLabel = computed(() => `${Number(beat.value.toFixed(2))} Hz`)
 const band = computed(() => bandFor(beat.value))
-const activePreset = computed(() =>
-  presets.find(p => p.carrier === settings.left && p.carrier + p.beat === settings.right)?.name,
-)
+const activePreset = computed(() => matchPreset(settings)?.name)
 
-function applyPreset(p: (typeof presets)[number]) {
+function applyPreset(p: Preset) {
   settings.left = p.carrier
   settings.right = p.carrier + p.beat
 }
@@ -84,11 +97,7 @@ const rendering = ref(false)
 const progress = ref(0)
 const exportError = ref('')
 const download = ref<{ url: string, name: string, size: string } | null>(null)
-
-function fileName() {
-  const fmt = (n: number) => String(Number(n.toFixed(2))).replace('.', '_')
-  return `binaural_L${fmt(settings.left)}Hz_R${fmt(settings.right)}Hz_${band.value.name.toLowerCase()}_${settings.waveform}_5min.wav`
-}
+const followOpen = ref(false)
 
 async function generate() {
   rendering.value = true
@@ -98,17 +107,17 @@ async function generate() {
   download.value = null
 
   try {
-    const blob = await renderWav({
-      ...settings,
-      durationSec: DURATION_SEC,
+    const duration = durationSec.value
+    const blob = await renderWav(settings, {
+      durationSec: duration,
       onProgress: (f) => { progress.value = Math.round(f * 100) },
     })
     download.value = {
       url: URL.createObjectURL(blob),
-      name: fileName(),
-      size: `${(blob.size / 1024 / 1024).toFixed(1)} MB`,
+      name: wavFileName(settings, duration),
+      size: formatBytes(blob.size),
     }
-    triggerDownload()
+    followOpen.value = true
   }
   catch (err) {
     exportError.value = err instanceof Error ? err.message : String(err)
@@ -260,14 +269,68 @@ watch(dark, d => document.documentElement.classList.toggle('dark', d), { immedia
         </CardFooter>
       </Card>
 
+      <Visualizer :player="player" :playing="playing" />
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Noise layers</CardTitle>
+          <CardDescription>
+            Blend in background noise under the tones. Each layer plays in stereo and is included in exports.
+          </CardDescription>
+        </CardHeader>
+        <CardContent class="space-y-6">
+          <div v-for="type in NOISE_TYPES" :key="type" class="space-y-3">
+            <div class="flex items-start justify-between gap-3">
+              <div>
+                <Label :for="`noise-${type}`">{{ NOISE_INFO[type].label }}</Label>
+                <p class="text-xs text-muted-foreground">{{ NOISE_INFO[type].description }}</p>
+              </div>
+              <span class="text-sm tabular-nums text-muted-foreground">
+                {{ settings.noise[type] ? `${Math.round(settings.noise[type] * 100)}%` : 'Off' }}
+              </span>
+            </div>
+            <Slider
+              :id="`noise-${type}`"
+              :model-value="[Math.round(settings.noise[type] * 100)]"
+              :min="0"
+              :max="100"
+              :step="1"
+              :aria-label="NOISE_INFO[type].label"
+              @update:model-value="(v) => setNoise(type, v)"
+            />
+          </div>
+        </CardContent>
+      </Card>
+
       <Card>
         <CardHeader>
           <CardTitle>Export</CardTitle>
           <CardDescription>
-            Render the current settings to a 5-minute stereo WAV (44.1 kHz, 16-bit, ~50 MB) with a gentle fade in and out.
+            Render the current settings, noise included, to a stereo WAV (44.1 kHz, 16-bit) with a gentle fade in and out.
           </CardDescription>
         </CardHeader>
         <CardContent class="space-y-4">
+          <div class="space-y-2">
+            <Label for="duration">Length</Label>
+            <Select
+              :model-value="String(durationMin)"
+              :disabled="rendering"
+              @update:model-value="(v) => durationMin = Number(v)"
+            >
+              <SelectTrigger id="duration" class="w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem v-for="m in DURATIONS_MIN" :key="m" :value="String(m)">
+                  {{ m }} {{ m === 1 ? 'minute' : 'minutes' }} · {{ formatBytes(wavBytes(m * 60)) }}
+                </SelectItem>
+              </SelectContent>
+            </Select>
+            <p class="text-xs text-muted-foreground">
+              Also used for batch export.
+              <template v-if="durationMin > 20">Long files are large and may be slow to save on phones.</template>
+            </p>
+          </div>
           <div v-if="rendering" class="space-y-2">
             <Progress :model-value="progress" />
             <p class="text-sm tabular-nums text-muted-foreground">
@@ -288,16 +351,47 @@ watch(dark, d => document.documentElement.classList.toggle('dark', d), { immedia
         <CardFooter class="flex flex-col gap-2 sm:flex-row">
           <Button size="lg" class="w-full sm:flex-1" :disabled="rendering" @click="generate">
             <Download class="size-4" />
-            {{ rendering ? 'Generating…' : 'Generate 5-min WAV' }}
+            {{ rendering ? 'Generating…' : `Generate ${durationMin}-min WAV` }}
           </Button>
-          <Button v-if="download && !rendering" size="lg" variant="outline" class="w-full sm:w-auto" @click="triggerDownload">
+          <Button v-if="download && !rendering" size="lg" variant="outline" class="w-full sm:w-auto" @click="followOpen = true">
             Download again
           </Button>
         </CardFooter>
       </Card>
 
-      <footer class="text-center text-xs text-muted-foreground">
-        Built with Vue 3, shadcn-vue and the Web Audio API. Everything runs in your browser.
+      <FollowDialog
+        v-model:open="followOpen"
+        :file-name="download?.name"
+        :size="download?.size"
+        @download="triggerDownload"
+      />
+
+      <BatchExport :settings="settings" :duration-sec="durationSec" />
+
+      <footer class="space-y-4 border-t pt-6 text-center">
+        <div>
+          <p class="text-sm font-medium">
+            Made by
+            <a :href="AUTHOR.url" rel="author" target="_blank" class="underline underline-offset-4 hover:text-primary">{{ AUTHOR.name }}</a>
+          </p>
+          <p class="text-xs text-muted-foreground">Follow for more free tools and builds.</p>
+        </div>
+        <nav aria-label="Social media" class="flex flex-wrap justify-center gap-1">
+          <Button as-child variant="ghost" size="icon-lg">
+            <a :href="AUTHOR.url" target="_blank" rel="noopener me" aria-label="Website" title="jyroneparker.com">
+              <Globe class="size-5" />
+            </a>
+          </Button>
+          <Button v-for="s in SOCIALS" :key="s.name" as-child variant="ghost" size="icon-lg">
+            <a :href="s.url" target="_blank" rel="noopener me" :aria-label="s.name" :title="`${s.name} · ${s.handle}`">
+              <SocialIcon :path="s.path!" class="size-5" />
+            </a>
+          </Button>
+        </nav>
+        <p class="text-xs text-muted-foreground">
+          Built with Vue 3, shadcn-vue and the Web Audio API. Everything runs in your browser.
+          <a href="https://github.com/mastashake08/binaural-beats" target="_blank" rel="noopener" class="underline underline-offset-4">Source</a>
+        </p>
       </footer>
     </div>
   </div>

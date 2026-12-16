@@ -17,7 +17,7 @@ export default defineConfig({
       manifest: {
         name: 'Binaural Beat Generator',
         short_name: 'Binaural',
-        description: 'Generate binaural beats with separate left and right ear tones, and export 5-minute WAV files.',
+        description: 'Generate binaural beats with separate left and right ear tones, noise layers and visualizations, and export WAV files.',
         theme_color: '#0a0a0a',
         background_color: '#0a0a0a',
         display: 'standalone',
