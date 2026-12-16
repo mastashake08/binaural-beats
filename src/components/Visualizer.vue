@@ -10,17 +10,12 @@ import type { BinauralPlayer, ToneSettings } from '@/lib/binaural'
 import { MODES_2D, draw2d, invalidatePalette2d, type Mode2D } from '@/visualizers/draw2d'
 import type { AudioFrame } from '@/visualizers/frame'
 import { PaletteState } from '@/visualizers/palette'
-import type { Mode3D, Scene3D, XRMode } from '@/visualizers/scene3d'
+import { MODES_3D, type Mode3D } from '@/visualizers/modes3d'
+import type { Scene3D, XRMode } from '@/visualizers/scene3d'
 
 const props = defineProps<{ player: BinauralPlayer, playing: boolean, settings: ToneSettings }>()
 const emit = defineEmits<{ toggleSpatial: [], play: [], togglePlay: [] }>()
 
-// Kept in sync with MODES_3D in scene3d.ts, which is loaded lazily.
-const MODES_3D: { value: Mode3D, label: string }[] = [
-  { value: 'spatial', label: 'Spatial field' },
-  { value: 'sphere', label: 'Particle sphere' },
-  { value: 'terrain', label: 'Spectrum terrain' },
-]
 
 const dimension = ref<'2d' | '3d'>('2d')
 const mode2d = ref<Mode2D>('radial')
@@ -258,7 +253,7 @@ onBeforeUnmount(() => {
     <CardHeader>
       <CardTitle>Visualizer</CardTitle>
       <CardDescription>
-        Nine 2D styles and three 3D scenes, in random colors.
+        Nine 2D styles and nine 3D scenes, in random colors.
         <template v-if="dimension === '3d'">Drag to look around, scroll or pinch to zoom.</template>
         <template v-else>Tap the canvas for a new palette.</template>
       </CardDescription>

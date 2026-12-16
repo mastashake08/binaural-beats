@@ -2,50 +2,11 @@ import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { NOISE_TYPES, ORBITS, orbitPosition, type NoiseType } from '@/lib/binaural'
 import type { AudioFrame } from './frame'
-import type { PaletteState } from './palette'
+import type { Mode3D } from './modes3d'
+import { auroraScene, galaxyScene, helixScene, latticeScene, poolScene, wormholeScene } from './scenes-extra'
+import { XR_HEAD_HEIGHT, color, glowTexture, type SubScene } from './three-util'
 
-export type Mode3D = 'spatial' | 'sphere' | 'terrain'
-
-export const MODES_3D: { value: Mode3D, label: string }[] = [
-  { value: 'spatial', label: 'Spatial field' },
-  { value: 'sphere', label: 'Particle sphere' },
-  { value: 'terrain', label: 'Spectrum terrain' },
-]
-
-interface SubScene {
-  group: THREE.Group
-  camera: [number, number, number]
-  /** Where the scene sits in an XR session, in metres from the floor at the user's start point. */
-  xr: { position: [number, number, number], scale: number }
-  /** Adjust for XR (e.g. hide the head — in VR you are the head). */
-  setXR?: (on: boolean, ar: boolean) => void
-  update: (f: AudioFrame) => void
-  dispose: () => void
-}
-
-/** In XR the orbit centre (and audio origin) sits at standing head height. */
-const XR_HEAD_HEIGHT = 1.6
-
-const color = (p: PaletteState, t: number, out = new THREE.Color()) => {
-  const [h, s, l] = p.hsl(t)
-  return out.setHSL(h / 360, s / 100, l / 100)
-}
-
-/** Soft round sprite for glows. */
-function glowTexture(): THREE.Texture {
-  const c = document.createElement('canvas')
-  c.width = c.height = 64
-  const g = c.getContext('2d')!
-  const grad = g.createRadialGradient(32, 32, 0, 32, 32, 32)
-  grad.addColorStop(0, 'rgba(255,255,255,1)')
-  grad.addColorStop(0.3, 'rgba(255,255,255,0.5)')
-  grad.addColorStop(1, 'rgba(255,255,255,0)')
-  g.fillStyle = grad
-  g.fillRect(0, 0, 64, 64)
-  const tex = new THREE.CanvasTexture(c)
-  tex.colorSpace = THREE.SRGBColorSpace
-  return tex
-}
+export { MODES_3D, type Mode3D } from './modes3d'
 
 /**
  * The listener's head in the middle, an ear glowing on each side, and the
@@ -385,11 +346,22 @@ export class Scene3D {
       this.current.dispose()
     }
     this.mode = mode
-    this.current = mode === 'spatial' ? spatialScene(this.glow) : mode === 'sphere' ? sphereScene() : terrainScene()
+    const factories: Record<Mode3D, () => SubScene> = {
+      spatial: () => spatialScene(this.glow),
+      helix: () => helixScene(this.glow),
+      sphere: sphereScene,
+      galaxy: () => galaxyScene(this.glow),
+      lattice: latticeScene,
+      wormhole: wormholeScene,
+      aurora: auroraScene,
+      pool: () => poolScene(this.glow),
+      terrain: terrainScene,
+    }
+    this.current = factories[mode]()
     this.world.add(this.current.group)
     this.camera.position.set(...this.current.camera)
-    this.controls.target.set(0, 0, 0)
-    this.controls.autoRotate = mode !== 'spatial'
+    this.controls.target.set(...(this.current.target ?? [0, 0, 0]))
+    this.controls.autoRotate = !['spatial', 'wormhole', 'aurora'].includes(mode)
     this.controls.autoRotateSpeed = 0.6
     this.controls.update()
     this.applyLayout()
