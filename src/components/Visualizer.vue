@@ -352,12 +352,12 @@ onBeforeUnmount(() => {
           </Button>
           <span class="text-xs text-muted-foreground">
             Head tracking steers the spatial noise. Left stick walks, right stick turns and sets volume,
-            A/B change scene, X/Y change preset, right trigger plays/pauses. A help card rides on your
-            left controller. Hand tracking: pinch to play/pause.
+            A/B change scene, X/Y change preset, right trigger plays/pauses. Hold the left stick down to exit.
+            A help card rides on your left controller. Hand tracking: pinch to play/pause, two fists to exit.
           </span>
         </template>
         <template v-else>
-          <span class="text-sm">In {{ xrSession === 'immersive-ar' ? 'AR' : 'VR' }}: use your headset's menu to leave.</span>
+          <span class="text-sm">In {{ xrSession === 'immersive-ar' ? 'AR' : 'VR' }}: hold the left thumbstick down (or make a fist with both hands) to leave.</span>
           <Button size="sm" variant="outline" @click="scene?.exitXR()">
             Exit
           </Button>

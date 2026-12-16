@@ -14,8 +14,8 @@ A Vue 3 + [shadcn-vue](https://www.shadcn-vue.com/) app that generates binaural 
 - **Visualizer:** 9 2D styles (radial, kaleidoscope, tunnel, particles, interference, stereo field, waveforms, spectrum, spectrogram) and 9 lazily-loaded Three.js scenes (spatial field, binaural helix, particle sphere, galaxy, crystal lattice, wormhole, aurora, interference pool, spectrum terrain), with random color palettes, color drift and full screen. In the spatial field you can drag to turn your head and hear the sound field rotate
 - **WAV export** from 1 to 60 minutes (44.1 kHz, 16-bit stereo) with a fade in and out
 - **Batch export:** queue tracks (or all presets) and download one ZIP
-- **WebXR (VR and AR):** Enter VR / Enter AR buttons appear when a headset is available (Quest Browser, Vision Pro Safari, PC VR in Chrome). Scenes are placed at room scale, and real head tracking drives the audio listener, so the spatial noise stays fixed in the room as you turn and move. Hand pinch toggles play/pause. With Quest Touch (or any xr-standard) controllers:
-  - **Left stick:** walk where you're looking (click to recenter). Walking moves the audio listener too, so you can step up to the spatial noise sources.
+- **WebXR (VR and AR):** Enter VR / Enter AR buttons appear when a headset is available (Quest Browser, Vision Pro Safari, PC VR in Chrome). Scenes are placed at room scale, and real head tracking drives the audio listener, so the spatial noise stays fixed in the room as you turn and move. Hand pinch toggles play/pause; making a fist with both hands for 1.5 s exits. With Quest Touch (or any xr-standard) controllers:
+  - **Left stick:** walk where you're looking (click to recenter). **Hold it down for 1.5 s to exit VR.** Walking moves the audio listener too, so you can step up to the spatial noise sources.
   - **Right stick:** left/right snap-turns 30°, up/down sets the volume.
   - **Right trigger:** play/pause · **Right grip:** new colors
   - **A / B:** next / previous 3D scene

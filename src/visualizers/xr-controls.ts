@@ -25,9 +25,11 @@ const SNAP_THRESHOLD = 0.7
 const SNAP_ANGLE = Math.PI / 6 // 30°
 const WALK_SPEED = 1.6 // m/s
 const VOLUME_RATE = 0.5 // full range in 2 s
+const EXIT_HOLD = 1.5 // seconds to hold the left stick down to leave VR
 
 export const HELP_LINES: [string, string][] = [
   ['Left stick', 'Walk · click to recenter'],
+  ['Hold left stick down', 'Exit VR'],
   ['Right stick', '← → turn · ↑ ↓ volume'],
   ['Right trigger', 'Play / pause'],
   ['A / B', 'Next / previous scene'],
@@ -103,6 +105,9 @@ export class XRControls {
   private rig: THREE.Group
   private scene: THREE.Scene
   private onControl: XRControlHandler
+  private onExit: () => void
+  /** When the left stick press that may end the session began. */
+  private exitHeldSince: number | null = null
   private controllers: { ray: THREE.Group, grip: THREE.Group, hand: Hand | null, isHand: boolean }[] = []
   private pressed = new Map<string, boolean>()
   private snapReady = { left: true, right: true }
@@ -116,11 +121,12 @@ export class XRControls {
   private v = new THREE.Vector3()
   private v2 = new THREE.Vector3()
 
-  constructor(renderer: THREE.WebGLRenderer, camera: THREE.Camera, scene: THREE.Scene, rig: THREE.Group, onControl: XRControlHandler) {
+  constructor(renderer: THREE.WebGLRenderer, camera: THREE.Camera, scene: THREE.Scene, rig: THREE.Group, onControl: XRControlHandler, onExit: () => void) {
     this.camera = camera
     this.scene = scene
     this.rig = rig
     this.onControl = onControl
+    this.onExit = onExit
 
     const rayGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0, -0.4)])
     const rayMat = new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.35 })
@@ -231,9 +237,11 @@ export class XRControls {
         if (sx || sy) this.walk(sx, sy, dt)
         if (this.edge(hand, STICK_CLICK, gp)) {
           this.recenter()
-          this.show('Recentered', now)
+          this.show('Recentered · keep holding to exit VR', now)
           buzz(gp)
+          this.exitHeldSince = now
         }
+        this.holdToExit(gp, now)
         if (this.edge(hand, A_X, gp)) this.act({ type: 'preset', step: -1 }, gp)
         if (this.edge(hand, B_Y, gp)) this.act({ type: 'preset', step: 1 }, gp)
         if (this.edge(hand, GRIP, gp)) this.act({ type: 'spatial' }, gp)
@@ -265,6 +273,25 @@ export class XRControls {
     }
 
     this.placeToast(now)
+  }
+
+  /** Holding the left stick down counts down, then ends the session. */
+  private holdToExit(gp: Gamepad, now: number) {
+    if (this.exitHeldSince === null) return
+    if (!gp.buttons[STICK_CLICK]?.pressed) {
+      this.exitHeldSince = null
+      return
+    }
+    const held = now - this.exitHeldSince
+    if (held >= EXIT_HOLD) {
+      this.exitHeldSince = null
+      buzz(gp, 1, 120)
+      this.show('Exiting VR…', now)
+      this.onExit()
+    }
+    else if (held > 0.3) {
+      this.show(`Exiting VR in ${Math.ceil(EXIT_HOLD - held)}…`, now)
+    }
   }
 
   /** Head-relative walking on the floor plane. */
@@ -308,6 +335,7 @@ export class XRControls {
   reset() {
     this.recenter()
     this.pressed.clear()
+    this.exitHeldSince = null
     this.toast.mesh.visible = false
   }
 
@@ -325,7 +353,7 @@ function deadzone(v: number) {
 }
 
 /** A short haptic tick, where the controller supports it. */
-function buzz(gp: Gamepad) {
+function buzz(gp: Gamepad, intensity = 0.4, ms = 25) {
   const actuator = (gp as Gamepad & { hapticActuators?: { pulse?: (v: number, ms: number) => Promise<boolean> }[] }).hapticActuators?.[0]
-  actuator?.pulse?.(0.4, 25)?.catch(() => {})
+  actuator?.pulse?.(intensity, ms)?.catch(() => {})
 }

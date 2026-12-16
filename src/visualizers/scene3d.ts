@@ -306,6 +306,9 @@ export class Scene3D {
   private rig = new THREE.Group()
   private xrControls: XRControls
   private lastFrame = 0
+  /** Hands currently making a fist (squeeze), for the two-handed exit gesture. */
+  private handsSqueezing = new Set<XRInputSource>()
+  private bothHandsSince: number | null = null
   private camera = new THREE.PerspectiveCamera(55, 16 / 9, 0.05, 100)
   private controls: OrbitControls
   private glow = glowTexture()
@@ -326,7 +329,7 @@ export class Scene3D {
     this.scene.add(this.world)
     this.rig.add(this.camera)
     this.scene.add(this.rig)
-    this.xrControls = new XRControls(this.renderer, this.camera, this.scene, this.rig, c => this.cb.onControl(c))
+    this.xrControls = new XRControls(this.renderer, this.camera, this.scene, this.rig, c => this.cb.onControl(c), () => void this.exitXR())
     this.controls = new OrbitControls(this.camera, canvas)
     this.controls.enableDamping = true
     this.controls.enablePan = false
@@ -397,10 +400,23 @@ export class Scene3D {
       if (e.inputSource.hand) this.cb.onSelect()
     })
     session.addEventListener('squeeze', (e) => {
-      if (e.inputSource.hand) this.cb.onSqueeze()
+      if (e.inputSource.hand && this.bothHandsSince === null) this.cb.onSqueeze()
+    })
+    // Both hands in a fist for a moment leaves the session (hands have no buttons).
+    session.addEventListener('squeezestart', (e) => {
+      if (!e.inputSource.hand) return
+      this.handsSqueezing.add(e.inputSource)
+      if (this.handsSqueezing.size >= 2) this.bothHandsSince = performance.now() / 1000
+    })
+    session.addEventListener('squeezeend', (e) => {
+      this.handsSqueezing.delete(e.inputSource)
+      // Keep bothHandsSince until the squeeze event above has been skipped.
+      if (this.handsSqueezing.size === 0) setTimeout(() => { this.bothHandsSince = null })
     })
     session.addEventListener('end', () => {
       this.xrControls.reset()
+      this.handsSqueezing.clear()
+      this.bothHandsSince = null
       this.session = null
       this.sessionMode = null
       this.camera.position.copy(desktopCamera)
@@ -416,6 +432,19 @@ export class Scene3D {
 
   async exitXR() {
     await this.session?.end()
+  }
+
+  private checkHandExit(now: number) {
+    if (this.bothHandsSince === null || this.handsSqueezing.size < 2) return
+    const held = now - this.bothHandsSince
+    if (held >= 1.5) {
+      this.handsSqueezing.clear()
+      this.xrControls.show('Exiting VR…', now)
+      void this.exitXR()
+    }
+    else if (held > 0.3) {
+      this.xrControls.show(`Exiting VR in ${Math.ceil(1.5 - held)}…`, now)
+    }
   }
 
   /** Room-scale placement inside XR; the original layout on a screen. */
@@ -477,6 +506,7 @@ export class Scene3D {
     this.current?.update(f)
     if (this.renderer.xr.isPresenting && this.session) {
       this.xrControls.update(this.session, dt, f.now)
+      this.checkHandExit(f.now)
       this.trackHead()
     }
     else this.controls.update()
