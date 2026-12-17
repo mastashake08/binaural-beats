@@ -6,7 +6,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
-import { bandFor, type BinauralPlayer, type ToneSettings } from '@/lib/binaural'
+import { bandFor, clampFreq, type BinauralPlayer, type ToneSettings } from '@/lib/binaural'
 import { matchPreset } from '@/lib/presets'
 import { MODES_2D, draw2d, invalidatePalette2d, type Mode2D } from '@/visualizers/draw2d'
 import type { AudioFrame } from '@/visualizers/frame'
@@ -15,7 +15,7 @@ import { MODES_3D, type Mode3D } from '@/visualizers/modes3d'
 import type { Scene3D, XRControl, XRMode } from '@/visualizers/scene3d'
 
 const props = defineProps<{ player: BinauralPlayer, playing: boolean, settings: ToneSettings }>()
-const emit = defineEmits<{ toggleSpatial: [], play: [], togglePlay: [], volume: [value: number], stepPreset: [direction: 1 | -1] }>()
+const emit = defineEmits<{ toggleSpatial: [], play: [], togglePlay: [], volume: [value: number], stepPreset: [direction: 1 | -1], frequency: [ear: 'left' | 'right', value: number] }>()
 
 
 const dimension = ref<'2d' | '3d'>('2d')
@@ -87,6 +87,13 @@ function handleControl(c: XRControl): string | undefined {
     case 'drift':
       drift.value = !drift.value
       return `Color drift ${drift.value ? 'on' : 'off'}`
+    case 'frequency': {
+      const v = clampFreq(Math.round((s[c.ear] + c.delta) * 100) / 100)
+      emit('frequency', c.ear, v)
+      const other = c.ear === 'left' ? s.right : s.left
+      const beat = Math.abs(v - other)
+      return `${c.ear === 'left' ? 'L' : 'R'} ${v.toFixed(2)} Hz · ${beat.toFixed(2)} Hz beat`
+    }
   }
 }
 

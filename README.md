@@ -17,10 +17,11 @@ A Vue 3 + [shadcn-vue](https://www.shadcn-vue.com/) app that generates binaural 
 - **WebXR (VR and AR):** Enter VR / Enter AR buttons appear when a headset is available (Quest Browser, Vision Pro Safari, PC VR in Chrome). Scenes are placed at room scale, and real head tracking drives the audio listener, so the spatial noise stays fixed in the room as you turn and move. Hand pinch toggles play/pause; making a fist with both hands for 1.5 s exits. With Quest Touch (or any xr-standard) controllers:
   - **Left stick:** walk where you're looking (click to recenter). **Hold it down for 1.5 s to exit VR.** Walking moves the audio listener too, so you can step up to the spatial noise sources.
   - **Right stick:** left/right snap-turns 30°, up/down sets the volume.
-  - **Right trigger:** play/pause · **Right grip:** new colors
+  - **Right trigger (tap):** play/pause · **Right grip:** new colors
+  - **Hold a trigger + move that stick:** tune that ear. Left controller tunes the left ear, right controller the right ear. Up/down glides the frequency (the further you push, the faster, up to 25 Hz/s); a sideways flick nudges it by ±0.1 Hz. The headset shows the new frequency and the beat. Walking, turning and volume pause while the trigger is held.
   - **A / B:** next / previous 3D scene
   - **X / Y:** previous / next preset (changes the beat frequency)
-  - **Left grip:** spatial noise on/off · **Left trigger:** color drift on/off
+  - **Left grip:** spatial noise on/off · **Left trigger (tap):** color drift on/off
   - **Right stick click:** hide/show the controls card on your left controller
 
   Each change shows a short label in front of you and gives a small haptic tick.

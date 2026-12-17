@@ -308,6 +308,7 @@ watch(dark, d => document.documentElement.classList.toggle('dark', d), { immedia
         @play="!playing && togglePlay()"
         @toggle-play="togglePlay"
         @volume="(v) => settings.volume = v"
+        @frequency="(ear, v) => settings[ear] = v"
         @step-preset="stepPreset"
       />
 

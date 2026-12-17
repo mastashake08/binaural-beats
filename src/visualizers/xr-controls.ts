@@ -9,6 +9,7 @@ export type XRControl =
   | { type: 'volume', delta: number }
   | { type: 'spatial' }
   | { type: 'drift' }
+  | { type: 'frequency', ear: 'left' | 'right', delta: number }
 
 /** Runs a control and returns a short line to show in the headset (or nothing). */
 export type XRControlHandler = (control: XRControl) => string | undefined
@@ -26,17 +27,22 @@ const SNAP_ANGLE = Math.PI / 6 // 30°
 const WALK_SPEED = 1.6 // m/s
 const VOLUME_RATE = 0.5 // full range in 2 s
 const EXIT_HOLD = 1.5 // seconds to hold the left stick down to leave VR
+const TUNE_RATE = 25 // Hz/s at full stick; scales with the square of the tilt
+const TUNE_FINE_STEP = 0.1 // Hz per sideways flick while tuning
+const TUNE_MIN_STEP = 0.01 // Hz; smaller changes are held until they add up
 
 export const HELP_LINES: [string, string][] = [
   ['Left stick', 'Walk · click to recenter'],
   ['Hold left stick down', 'Exit VR'],
   ['Right stick', '← → turn · ↑ ↓ volume'],
-  ['Right trigger', 'Play / pause'],
+  ['Right trigger (tap)', 'Play / pause'],
+  ['Hold trigger + stick ↑ ↓', 'Tune that ear (left = L, right = R)'],
+  ['Hold trigger + stick ← →', 'Fine tune ±0.1 Hz'],
   ['A / B', 'Next / previous scene'],
   ['X / Y', 'Previous / next preset'],
   ['Right grip', 'New colors'],
   ['Left grip', 'Spatial noise on/off'],
-  ['Left trigger', 'Color drift on/off'],
+  ['Left trigger (tap)', 'Color drift on/off'],
   ['Right stick click', 'Hide / show this help'],
 ]
 
@@ -111,9 +117,14 @@ export class XRControls {
   private controllers: { ray: THREE.Group, grip: THREE.Group, hand: Hand | null, isHand: boolean }[] = []
   private pressed = new Map<string, boolean>()
   private snapReady = { left: true, right: true }
+  /** Per-hand trigger state for tap vs. hold-to-tune. */
+  private tune = {
+    left: { held: false, used: false, fineReady: true, pending: 0 },
+    right: { held: false, used: false, fineReady: true, pending: 0 },
+  }
   private toast = new TextPanel(0.6, 0.12, 800)
   private toastUntil = 0
-  private help = new TextPanel(0.2, 0.2, 1400)
+  private help = new TextPanel(0.22, 0.25, 1400)
   private helpVisible = true
   private disposables: { dispose: () => void }[] = []
   private head = new THREE.Vector3()
@@ -233,6 +244,12 @@ export class XRControls {
       const sx = deadzone(gp.axes[2] ?? gp.axes[0] ?? 0)
       const sy = deadzone(gp.axes[3] ?? gp.axes[1] ?? 0)
 
+      // Holding a trigger turns that hand's stick into a tuner for its ear.
+      if (this.tuneEar(hand, gp, sx, sy, dt)) {
+        if (hand === 'left') this.holdToExit(gp, now)
+        continue
+      }
+
       if (hand === 'left') {
         if (sx || sy) this.walk(sx, sy, dt)
         if (this.edge(hand, STICK_CLICK, gp)) {
@@ -245,7 +262,6 @@ export class XRControls {
         if (this.edge(hand, A_X, gp)) this.act({ type: 'preset', step: -1 }, gp)
         if (this.edge(hand, B_Y, gp)) this.act({ type: 'preset', step: 1 }, gp)
         if (this.edge(hand, GRIP, gp)) this.act({ type: 'spatial' }, gp)
-        if (this.edge(hand, TRIGGER, gp)) this.act({ type: 'drift' }, gp)
       }
       else {
         // Right stick: dominant axis decides — sideways turns, up/down sets volume.
@@ -260,7 +276,6 @@ export class XRControls {
         }
         if (Math.abs(sx) < DEADZONE) this.snapReady.right = true
 
-        if (this.edge(hand, TRIGGER, gp)) this.act({ type: 'togglePlay' }, gp)
         if (this.edge(hand, GRIP, gp)) this.act({ type: 'shuffle' }, gp)
         if (this.edge(hand, A_X, gp)) this.act({ type: 'mode', step: 1 }, gp)
         if (this.edge(hand, B_Y, gp)) this.act({ type: 'mode', step: -1 }, gp)
@@ -273,6 +288,56 @@ export class XRControls {
     }
 
     this.placeToast(now)
+  }
+
+  /**
+   * Trigger handling for one hand. While the trigger is held, the stick tunes
+   * that hand's ear: up/down glides the frequency (faster the further you
+   * push), a sideways flick nudges it by 0.1 Hz. Letting go of the trigger
+   * without touching the stick counts as a tap and runs the trigger's usual
+   * action. Returns true while the trigger is held, so the stick does
+   * nothing else meanwhile.
+   */
+  private tuneEar(hand: Hand, gp: Gamepad, sx: number, sy: number, dt: number): boolean {
+    const t = this.tune[hand]
+    const down = gp.buttons[TRIGGER]?.pressed ?? false
+
+    if (!down) {
+      if (t.held && !t.used) this.act(hand === 'left' ? { type: 'drift' } : { type: 'togglePlay' }, gp)
+      t.held = false
+      t.used = false
+      t.pending = 0
+      t.fineReady = true
+      return false
+    }
+
+    if (!t.held) {
+      t.held = true
+      t.used = false
+      t.pending = 0
+      // A stick already pushed sideways must return before the first flick counts.
+      t.fineReady = Math.abs(sx) < DEADZONE
+    }
+
+    let delta = 0
+    if (Math.abs(sy) >= Math.abs(sx) && sy) {
+      t.pending += -Math.sign(sy) * sy * sy * TUNE_RATE * dt
+      if (Math.abs(t.pending) >= TUNE_MIN_STEP) {
+        delta = Math.trunc(t.pending / TUNE_MIN_STEP) * TUNE_MIN_STEP
+        t.pending -= delta
+      }
+      t.used = true
+    }
+    else if (Math.abs(sx) > SNAP_THRESHOLD && t.fineReady) {
+      t.fineReady = false
+      delta = sx > 0 ? TUNE_FINE_STEP : -TUNE_FINE_STEP
+      t.used = true
+      buzz(gp, 0.3, 15)
+    }
+    if (Math.abs(sx) < DEADZONE) t.fineReady = true
+
+    if (delta) this.act({ type: 'frequency', ear: hand, delta })
+    return true
   }
 
   /** Holding the left stick down counts down, then ends the session. */
@@ -335,6 +400,7 @@ export class XRControls {
   reset() {
     this.recenter()
     this.pressed.clear()
+    for (const t of Object.values(this.tune)) Object.assign(t, { held: false, used: false, fineReady: true, pending: 0 })
     this.exitHeldSince = null
     this.toast.mesh.visible = false
   }
